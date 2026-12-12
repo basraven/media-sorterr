@@ -157,7 +157,8 @@ download at startup.
 ├── geocode-cache.json         # rounded lat/lon -> place + fetched_at
 ├── plans/<batch_id>.json      # Commit 1 output; mutable during review only
 ├── ledgers/<batch_id>.json    # Commit 2 audit + rollback source of truth
-└── events.ndjson              # append-only audit trail (scan/approve/execute/rollback)
+├── settings.override.toml     # Web GUI-edited config; applied after TOML/env
+└── events.ndjson              # append-only audit trail (scan/approve/execute/rollback/cancel)
 ```
 
 All JSON writes are **atomic**: serialize to `<name>.tmp-<pid>`, fsync, rename over the
@@ -393,6 +394,7 @@ Write-back (opt-in, Commit 2 only, `metadata.write_back = true`):
 | `PUT` | `/api/settings` | validate, persist, rebuild engine, and live-apply settings |
 | `GET` | `/api/whoami` | authenticated identity/groups for the admin console |
 | `GET` | `/api/jobs`, `/api/jobs/:id` | progress polling |
+| `POST` | `/api/jobs/:id/cancel` | request cooperative cancellation (analysis, execution, rollback) |
 | `GET` | `/api/plans` | plan summaries |
 | `GET` | `/api/plans/:id` | full plan |
 | `PATCH` | `/api/plans/:id/items/:item_id` | decision/overrides |

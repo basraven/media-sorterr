@@ -101,6 +101,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/analyze-archive", post(api::analyze_archive))
         .route("/api/jobs", get(api::list_jobs))
         .route("/api/jobs/{job_id}", get(api::get_job))
+        .route("/api/jobs/{job_id}/cancel", post(api::cancel_job))
         .route("/api/plans", get(api::list_plans))
         .route("/api/plans/{batch_id}", get(api::get_plan))
         .route(

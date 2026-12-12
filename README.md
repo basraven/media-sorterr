@@ -1,114 +1,198 @@
 # media-sorterr
 
-Self-contained, cross-platform (Linux/Windows) Rust media sorter with a strict
-**Analyze → Approve → Execute** workflow and an embedded Web GUI.
+Self-hosted media organizer with a strict **Analyze → Review → Approve → Execute**
+workflow and an embedded web console. One Rust binary, no database, no mandatory
+external services.
 
-* Watches a **landing zone** (read-only during analysis).
-* Extracts EXIF/QuickTime metadata, GPS, camera/device details, dimensions and
-  video duration/codec.
-* Infers missing timestamps, GPS, device and UTC offset from cluster neighbors;
-  QuickTime UTC times are converted to local when an offset is known (including
-  a filename-vs-container offset estimate).
-* **Place-aware cluster labels**: OSM reverse-geocoding categories/features
-  (park, museum, restaurant, path, waterfront, etc.) and city/locality names are
-  combined with visual/time evidence, e.g. `Meal out - Balto's`,
-  `Walk - Mariamunsterpad`, or `At home - Hilversum`. Recurring GPS centroids
-  across several days are inferred as home/frequent spots instead of generic
-  time-of-day labels.
-* Clusters bursts into events, infers activity labels and missing metadata, and
-  surfaces confidence/provenance for every inferred value.
-* Deduplicates against the current batch and the existing archive (exact SHA-256
-  plus optional perceptual dHash). The archive index is seeded from existing
-  files on first run unless disabled.
-* Builds a pending plan with target paths; nothing moves until you approve it.
-* Executes approved plans via verified copy or move (with `EXDEV`
-  copy→verify→delete fallback), writing a rollback ledger per batch.
-* Scans the **archive itself** for duplicate groups and proposes a reversible
-  **quarantine** cleanup — again with the same approval gate.
-* Optional Authentik forward-auth, ntfy notifications, reverse geocoding, and a
-  remote GPU inference worker.
+[![ci](https://github.com/basraven/media-sorterr/actions/workflows/ci.yml/badge.svg)](https://github.com/basraven/media-sorterr/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/basraven/media-sorterr?include_prereleases)](https://github.com/basraven/media-sorterr/releases)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](Cargo.toml)
 
-Detailed design: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
-Security notes: [`docs/SECURITY.md`](docs/SECURITY.md).
-Phased work: [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) and Beads
-(`bd list`).
+![Operations overview](docs/assets/overview.png)
+
+## Why
+
+Most photo sorters move files first and ask questions later. media-sorterr splits
+the work into two commits:
+
+1. **Analyze** — scan, read metadata, group into events, infer labels, resolve
+   destination paths, and persist a draft plan. Source files are never opened for
+   writing.
+2. **Review and approve** — accept, deny, or correct anything in the web console.
+3. **Execute** — only approved plans run. Every source is re-hashed first, every
+   transfer is verified, and a rollback ledger is written per batch.
+
+Nothing is deleted. Archive cleanup moves duplicate files into a quarantine
+folder that can be rolled back.
+
+## Features
+
+- **Read-only analysis** with a hard approval gate and hash-verified execution.
+- **Place-aware labels** from reverse geocoding plus time, GPS, camera, and
+  visual evidence: `Meal out - Balto's`, `Walk - Mariamunsterpad`,
+  `At home - Hilversum` — not generic “weekend evening” filler.
+- **Event clustering** with configurable gaps, spatial splits, and confidence
+  scoring. Missing timestamps/GPS/device can be borrowed from neighbours.
+- **Duplicate detection** against the current batch and the existing archive
+  (SHA-256, optional perceptual dHash), with keeper policies.
+- **Archive dedup** that moves extras to quarantine instead of deleting them.
+- **Reversible transfers** with `EXDEV` copy → verify → delete fallback and
+  per-item ledgers.
+- **Embedded admin console** with contact-sheet previews, bulk approve/deny,
+  command palette, mobile layout, live jobs, and **cancellable runs**.
+- **Editable settings** in the browser, saved to `state_dir/settings.override.toml`
+  and applied to new jobs without a restart.
+- **Optional** Authentik forward-auth, ntfy notifications, Nominatim geocoding,
+  and remote inference. All are off or local by default.
+- **Automated releases**: conventional commits open a version-bump PR; merging it
+  tags a release and builds Linux, macOS, and Windows binaries plus a container
+  image.
+
+## Install
+
+### Prebuilt binaries
+
+Download the archive for your platform from
+[Releases](https://github.com/basraven/media-sorterr/releases/latest):
+
+| Platform | Target |
+| --- | --- |
+| Linux x86_64 (static musl) | `x86_64-unknown-linux-musl` |
+| Linux arm64 (static musl) | `aarch64-unknown-linux-musl` |
+| macOS Apple Silicon | `aarch64-apple-darwin` |
+| macOS Intel | `x86_64-apple-darwin` |
+| Windows x64 | `x86_64-pc-windows-msvc` |
+
+```bash
+# Linux example
+tar -xzf media-sorterr-<version>-x86_64-unknown-linux-musl.tar.gz
+chmod +x media-sorterr
+./media-sorterr --help
+```
+
+Each release includes `SHA256SUMS`.
+
+### Container
+
+Container images are published to GHCR for `linux/amd64` and `linux/arm64` on
+every release:
+
+```bash
+docker run --rm -p 8888:8787 \
+  -v "$PWD/config:/config:ro" \
+  -v /srv/incoming:/incoming \
+  -v /srv/archive:/archive \
+  -v media-sorterr-state:/state \
+  -e MEDIA_SORTER_CONFIG=/config/docker.toml \
+  ghcr.io/basraven/media-sorterr:latest
+```
+
+Read the dev-auth warning in [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)
+before exposing the console to other machines.
+
+### From source
+
+Requires Rust 1.85 or newer.
+
+```bash
+git clone https://github.com/basraven/media-sorterr.git
+cd media-sorterr
+cargo build --release
+./target/release/media-sorterr --help
+```
 
 ## Quick start
 
 ```bash
 cp config/example.toml media-sorterr.toml
-# edit landing_zone, archive_root, state_dir, auth, transfer default
+# edit paths.landing_zone, paths.archive_root, paths.state_dir
 
-cargo run --release -- --config media-sorterr.toml serve
+media-sorterr --config media-sorterr.toml serve
 # open http://127.0.0.1:8787
 ```
 
-The first run creates `state_dir` but **not** the archive. Press
-**Analyze landing zone** (Commit 1). Review the plan, edit/deny/approve clusters
-and items, then **Approve plan**. Only then does **Execute approved** become
-available (Commit 2). The executor re-hashes every source before transferring.
+1. Press **Analyze landing zone** and wait for the plan.
+2. Review clusters and items. Edit captions, times, places, and destination paths
+   where the app guessed wrong.
+3. **Approve plan**, then **Execute approved** (copy by default).
+4. Inspect the ledger. Anything can be rolled back.
 
-Try the bundled fixtures:
+The bundled fixtures let you try the full loop without touching real photos:
 
 ```bash
-cargo run -q -- --config config/test-content.toml scan
-# or the GUI:
-cargo run -q -- --config config/test-content.toml serve
+media-sorterr --config config/test-content.toml serve
 ```
 
-> `./test-content` and `.local/` are gitignored. The fixtures are not moved by
-> analysis; test execution uses copy mode into `.local/archive`. The fixture config
-> disables visual analysis by default because decoding 2.5 GB of images is slow in
-> a debug build; enable `inference.visual_analysis` (and preferably `--release`)
-> to exercise scene labels/perceptual hashes.
+`./test-content` and `.local/` are gitignored. Analysis is read-only; execution
+copies into `.local/archive`.
 
 ## Web console
 
-The embedded admin console includes an operations dashboard, persistent section
-navigation, a collapsible sidebar / mobile drawer, command palette (`Ctrl/Cmd+K`),
-global search, decision filters, per-group sorting and bulk approve/deny, item
-detail sheets, cached thumbnails, a destination tree, low-confidence focus,
-duplicates/keeper visibility, jobs with progress/events, ledgers with rollback,
-and a read-only system/config page. Shortcuts: `/` search, `Ctrl/Cmd+B` sidebar,
-`g` then `o/r/j/l/s` for sections, `Esc` closes panels.
+![Review queue](docs/assets/review.png)
 
-## Two-commit safety model
+- Overview, review queue, jobs, ledgers, and settings.
+- Contact-sheet previews reuse the preview API; no thumbnail pipeline to run.
+- Per-cluster and per-item decisions, bulk approve/deny, and filters for
+  low-confidence, duplicates, and inferred values.
+- Live job progress with **Cancel run** and an event log.
+- Settings editor covering folders, import rules, grouping, transfers, dedupe,
+  archive cleanup, inference, geocoding, sidecar metadata, and notifications.
+- Keyboard: `/` focus search, `Ctrl/Cmd+K` command palette, `Ctrl/Cmd+B` sidebar,
+  `g` then `o/r/j/l/s` for sections, `Esc` closes overlays.
 
-1. **Commit 1 — analyze (read-only)**
-   * Scan + settling guard, probe metadata, hash, visual features, cluster,
-     extrapolate, reverse geocode (opt-in), dedupe, resolve target paths.
-   * Persist `state/plans/<batch>.json`. Source files are never opened for write.
-   * Low-confidence clusters, inferred values, duplicates and probe failures are
-     flagged in the GUI.
-2. **Review/approve**
-   * Per cluster and per item: accept/deny, edit activity, capture time, city/
-     country, GPS, target directory/name, transfer mode (copy/move).
-   * Plan approval requires every item to be decided (`require_all_items_decided`).
-3. **Commit 2 — execute (approved only)**
-   * Refuse unless plan status is `approved` and a ledger does not already exist.
-   * Re-verify source size/SHA-256. Refuse changed sources.
-   * Copy to a sibling temp file, fsync, verify hash, atomic rename.
-   * Move: atomic `rename`; on `EXDEV`/`ERROR_NOT_SAME_DEVICE`, copy→verify→delete
-     source. The source is never deleted before verification.
-   * Ledger updated atomically after each file; rollback is hash-verified.
+## Safety model
 
-## Archive-side dedup (quarantine, never delete)
+**Commit 1 — analyze (read-only)**
+: Scan and settle, probe metadata, hash, cluster, infer, geocode, dedupe, and
+resolve target paths. Persist `state/plans/<batch>.json`. Nothing is written to
+the landing zone or archive.
 
-`POST /api/analyze-archive` (or `media-sorterr scan-archive`) performs a read-only
-scan of `archive_root`:
+**Review**
+: Approve, deny, or edit every item. Approval requires every item to be decided.
 
-* exact SHA-256 grouping (all files) and optional perceptual dHash grouping
-  (images; O(n²) comparison is bounded by `archive_dedup.max_perceptual_compare`);
-* keeper selection by `oldest` (default), `newest`, `largest`, or `shortest_path`;
-* a draft plan containing only the non-keeper duplicates;
-* approved items are **moved** into
-  `<archive_root>/<archive_dedup.quarantine_dir>/<batch_id>/...`;
-* a normal ledger is written, so the entire cleanup can be rolled back (files
-  restored to their original archive paths).
+**Commit 2 — execute (approved only)**
+: Refuse unless the plan is `approved` and no ledger exists. Re-hash each source,
+copy to a sibling temp file, fsync, verify, atomic rename. Moves fall back to
+copy → verify → delete on `EXDEV`. Write the ledger atomically after each file.
 
-Nothing changes until plan approval. Quarantine files are excluded from future
-archive scans and from the archive index. Actual deletion is intentionally not
-implemented; inspect quarantine first.
+**Rollback**
+: Hash-verified restore from the ledger. Archive dedup rollback moves files back
+out of quarantine.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full data flow and
+[docs/SECURITY.md](docs/SECURITY.md) for the threat model.
+
+## Configuration
+
+The canonical reference is [`config/example.toml`](config/example.toml); the
+plain-English guide is [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
+Most operational settings can also be changed live in **Settings** and are saved
+to `<state_dir>/settings.override.toml`. `server.bind`, `paths.state_dir`,
+`auth`, and `logging` stay startup-managed for safety.
+
+Environment overrides use `MEDIA_SORTER_<SECTION>__<KEY>`:
+
+```bash
+MEDIA_SORTER_PATHS__LANDING_ZONE=/srv/incoming
+MEDIA_SORTER_AUTH__MODE=forward_auth
+```
+
+Secrets are referenced by environment-variable name, never stored in TOML.
+
+### Import filter example
+
+```toml
+[scan]
+# Only import these types (default)
+extension_filter = "include"
+include_extensions = ["jpg", "heic", "mp4", "mov"]
+
+# Or: import every supported type except these
+# extension_filter = "exclude"
+# exclude_extensions = ["mp4", "mov"]
+```
 
 ## CLI
 
@@ -124,82 +208,23 @@ media-sorterr rollback <batch_id>
 media-sorterr config
 ```
 
-Config resolution: compiled defaults → TOML (`--config`,
-`MEDIA_SORTER_CONFIG`, or `./media-sorterr.toml`) → `MEDIA_SORTER_*` env vars with
-`__` nesting, e.g. `MEDIA_SORTER_PATHS__LANDING_ZONE=/incoming`.
+Run `media-sorterr <command> --help` for details.
 
-## Editable settings
+## Documentation
 
-The **Settings** view (`#view=system`) is a live settings editor, not a read-only page. It covers
-paths, scanning/settling, clustering, templates, transfers, dedupe, archive
-dedupe, inference, geocoding, metadata write-back, and ntfy. Saving:
+| Guide | Contents |
+| --- | --- |
+| [Getting started](docs/GETTING_STARTED.md) | Install, first run, first batch, auth, Docker |
+| [Configuration](docs/CONFIGURATION.md) | Every setting in plain English |
+| [Architecture](docs/ARCHITECTURE.md) | State layout, pipeline, invariants, API |
+| [Security](docs/SECURITY.md) | Threat model, auth, deployment hardening |
+| [Frontend](docs/FRONTEND.md) | Console design direction and UI behavior |
+| [Troubleshooting](docs/TROUBLESHOOTING.md) | Common problems and fixes |
+| [Releasing](docs/RELEASING.md) | Automated versioning and binary builds |
+| [Contributing](CONTRIBUTING.md) | Setup, tests, commit conventions |
+| [Implementation plan](docs/IMPLEMENTATION_PLAN.md) | Phased work and current status |
 
-1. validates the new effective config,
-2. writes `<state_dir>/settings.override.toml` atomically,
-3. rebuilds the engine and notification client,
-4. applies the settings to new jobs immediately (running jobs keep their
-   snapshot).
-
-`server.bind`, `paths.state_dir`, `auth`, and `logging` remain startup/security
-managed and are shown as read-only. The settings file is loaded after TOML/env on
-the next start, so edits survive restarts. Authenticated users can change
-operational settings; put the GUI behind Authentik/an admin-only group if
-multiple people can reach it.
-
-## Authentication
-
-* `auth.mode = "forward_auth"` for Authentik reverse-proxy auth. Trusts
-  `X-Authentik-Username`/`X-Authentik-Groups` only from `trusted_proxies`
-  (exact IP or CIDR) and/or when `X-Media-Sorterr-Auth` matches the env-configured
-  shared secret. Missing identity fails closed.
-* `auth.mode = "dev"` is an explicit local bypass; it refuses a non-loopback bind
-  unless `dev_bypass_confirm = true`.
-* Native OIDC is tracked in Beads (`media-sorterr-4wt`); the config schema is
-  present and fails closed until implemented.
-
-## Environment / deployment
-
-* No SMB/NFS/mount management: the host or container runtime mounts the landing
-  zone and archive.
-* State is atomic JSON/NDJSON under `state_dir`; no sidecar services or DB server.
-* Optional network integrations (Nominatim, ntfy, remote inference) are opt-in;
-  failures are non-fatal and do not block analysis or transfers.
-* Docker:
-
-```bash
-docker build -t media-sorterr .
-docker run --rm -p 8787:8787 \
-  -v "$PWD/config:/config:ro" \
-  -v /mnt/incoming:/incoming \
-  -v /mnt/archive:/archive \
-  -v media-sorterr-state:/state \
-  -e MEDIA_SORTER_CONFIG=/config/docker.toml \
-  media-sorterr serve
-```
-
-`config/docker.toml` binds `0.0.0.0` and uses the explicit unauthenticated dev
-bypass for a quick local demo — put it behind Authentik/forward-auth or a private
-network before exposing it. Mounts must be writable by the image's `media` user
-(UID/GID created at build time).
-
-## Optional dependencies / trade-offs
-
-* Pure-Rust defaults: `kamadak-exif`, in-house MP4 `mvhd`/`tkhd` parser, `image`,
-  in-house dHash, `axum`, `reqwest` + rustls.
-* `--features ffmpeg-fallback`: uses `ffprobe` when pure-Rust video parsing fails
-  or for broader containers; never required at startup.
-* Video perceptual dedupe needs the optional FFmpeg frame-sampling path; this
-  build reports it as unavailable.
-* `inference.backend = "remote"` points at a future GPU worker. The local
-  heuristic backend is CPU-only; `device = "gpu"` falls back with a warning until
-  the optional ONNX backend lands (`media-sorterr-bap`).
-* Metadata write-back is opt-in and sidecar-only: approved executions can write an
-  XMP sidecar with inferred GPS/time/activity/place/device fields, ledgered and
-  reverted on rollback. Rewriting original EXIF is not implemented.
-* HEIC/RAW nuance may require the optional FFmpeg/exiftool path; the default
-  reader falls back to filename/mtime and flags it.
-
-## Tests
+## Development
 
 ```bash
 cargo fmt --all -- --check
@@ -207,35 +232,45 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-### Playwright visual/end-to-end check
-
-The UI has a committed Playwright check (`tests/visual/`) that opens the running
-server, tests the hamburger/sidebar, mobile drawer, review queue, contact-sheet
-minis, collapsible plan details, command palette, no horizontal overflow, no
-console/page errors, and writes screenshots for manual review:
+End-to-end UI/visual checks use Playwright against a running server:
 
 ```bash
-# with the GUI running on :8888 and Chromium installed
 cd tests/visual
-npm install
-MEDIA_SORTER_URL=http://127.0.0.1:8888 CHROMIUM_EXECUTABLE=/usr/bin/chromium npm test
+npm ci
+MEDIA_SORTER_URL=http://127.0.0.1:8888 \
+CHROMIUM_EXECUTABLE=/usr/bin/chromium \
+npm test
 ```
 
-Screenshots land in `.local/visual/` (gitignored). Use `VISUAL_OUTPUT=/path` to
-override.
+Screenshots land in `.local/visual/`.
 
-Validation performed during the scaffold:
+## Releases
 
-* 145-file `test-content` scan → 145 items / 27 time clusters, with EXIF GPS,
-  device, QuickTime UTC→local conversion, filename-date fallback, and timezone
-  derivation; no source mutation.
-* Full approved **copy** batch (145/145 files, ~2.5 GB) followed by ledger rollback
-  → archive emptied, 145 sources unchanged.
-* Archive dedup exact+perceptual grouping → keeper retained, duplicates
-  quarantined, rollback restored original paths.
-* Unit/integration coverage for sanitization/templates, settling, clustering,
-  approval gate, copy/move/rollback, archive quarantine, and XMP sidecar write-back.
+Releases are fully automated:
 
-`test-content/` contains Samsung Galaxy S25 photos/videos with EXIF timestamps,
-GPS, and several burst clusters for end-to-end validation. Debug-build visual
-analysis is slow on the full 2.5 GB fixture; use `--release` for routine GUI runs.
+- **release-plz** opens a version-bump + changelog PR after merges to `main`.
+- Merging that PR creates a `vX.Y.Z` tag and GitHub release.
+- GitHub Actions builds Linux (glibc-friendly static musl, x86_64 + arm64),
+  macOS (Intel + Apple Silicon), and Windows x64 archives, attaches SHA-256
+  checksums, and publishes a multi-arch container image.
+
+Maintainers never edit versions by hand. See
+[docs/RELEASING.md](docs/RELEASING.md) for the one-time token setup and manual
+fallback.
+
+## Platform support
+
+- **Linux**: x86_64 and aarch64, static musl builds; Docker image.
+- **macOS**: Intel and Apple Silicon.
+- **Windows**: x86_64.
+- Analysis and execution use only Rust crates; FFmpeg/ONNX are optional features.
+
+## Security
+
+Please report vulnerabilities privately via GitHub Security Advisories. See
+[SECURITY.md](SECURITY.md) for scope and response expectations.
+
+## License
+
+MIT — see [LICENSE](LICENSE). Bundled fonts are licensed under the SIL Open Font
+License; their license files live in `ui/assets/fonts/`.

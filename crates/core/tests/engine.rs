@@ -11,9 +11,10 @@ use media_sorterr_core::traits::{
     Geocoder, InferenceBackend, MediaProbe, ProbeResult, VisualInput, VisualResult,
 };
 use media_sorterr_core::types::{
-    Decision, GeoPoint, MediaKind, MediaMetadata, Place, PlanKind, PlanStatus, TransferMode,
-    ValueSource,
+    Decision, GeoPoint, LedgerItemStatus, LedgerStatus, MediaKind, MediaMetadata, Place, PlanKind,
+    PlanStatus, TransferMode, ValueSource,
 };
+use media_sorterr_core::CancelToken;
 
 struct FakeProbe;
 
@@ -126,6 +127,105 @@ fn engine(config: &Config) -> Engine {
 fn write(path: &Path, bytes: &[u8]) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, bytes).unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_analysis_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path());
+    std::fs::create_dir_all(&config.paths.landing_zone).unwrap();
+    write(
+        &config.paths.landing_zone.join("20260625_090827.jpg"),
+        b"one",
+    );
+
+    let engine = engine(&config);
+    let token = CancelToken::new();
+    token.cancel();
+    let error = engine.analyze_with_cancel(|_| {}, token).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("cancelled"),
+        "unexpected error: {error:#}"
+    );
+    assert!(
+        engine.state.list_plans().unwrap().is_empty(),
+        "cancelled analysis must not persist a plan"
+    );
+}
+
+#[tokio::test]
+async fn cancelled_execution_keeps_partial_ledger() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path());
+    std::fs::create_dir_all(&config.paths.landing_zone).unwrap();
+    for (name, bytes) in [
+        ("20260625_090000.jpg", &b"one"[..]),
+        ("20260625_100000.jpg", &b"two"[..]),
+        ("20260625_110000.jpg", &b"three"[..]),
+    ] {
+        write(&config.paths.landing_zone.join(name), bytes);
+    }
+
+    let engine = engine(&config);
+    let mut plan = engine.analyze(|_| {}).await.unwrap();
+    let pending: Vec<String> = plan
+        .items
+        .iter()
+        .filter(|i| i.decision == Decision::Pending)
+        .map(|i| i.id.clone())
+        .collect();
+    assert_eq!(pending.len(), 3);
+    for id in pending {
+        engine
+            .patch_item(&mut plan, &id, Some(Decision::Approved), None, None)
+            .unwrap();
+    }
+    engine.approve_plan(&mut plan, Some("test")).unwrap();
+
+    let token = CancelToken::new();
+    let flag = token.clone();
+    let error = engine
+        .execute_with_cancel(
+            &plan.batch_id,
+            None,
+            false,
+            move |progress| {
+                if progress.done >= 1 {
+                    flag.cancel();
+                }
+            },
+            token,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("cancelled"),
+        "unexpected error: {error:#}"
+    );
+
+    let ledger = engine.state.load_ledger(&plan.batch_id).unwrap();
+    assert_eq!(ledger.status, LedgerStatus::PartiallyCompleted);
+    let done = ledger
+        .items
+        .iter()
+        .filter(|i| {
+            matches!(
+                i.status,
+                LedgerItemStatus::Copied | LedgerItemStatus::Moved | LedgerItemStatus::Verified
+            )
+        })
+        .count();
+    assert_eq!(done, 2);
+    assert!(ledger
+        .items
+        .iter()
+        .any(|i| i.status == LedgerItemStatus::Pending));
+    // Rollback must still work for the partial batch.
+    let rolled_back = engine.rollback(&plan.batch_id, |_| {}).await.unwrap();
+    assert!(matches!(
+        rolled_back.status,
+        LedgerStatus::RolledBack | LedgerStatus::PartiallyRolledBack
+    ));
 }
 
 #[tokio::test]

@@ -79,16 +79,11 @@ impl Config {
         Ok(config)
     }
 
-    fn normalize(&mut self) {
-        self.scan.include_extensions = self
-            .scan
-            .include_extensions
-            .iter()
-            .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
-            .filter(|e| !e.is_empty())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+    /// Trim, lowercase, and de-duplicate user-supplied lists. Called after
+    /// loading and after live settings updates.
+    pub fn normalize(&mut self) {
+        self.scan.include_extensions = normalize_extensions(&self.scan.include_extensions);
+        self.scan.exclude_extensions = normalize_extensions(&self.scan.exclude_extensions);
         self.auth.forward_auth.allowed_groups.sort();
         self.auth.forward_auth.allowed_groups.dedup();
     }
@@ -109,8 +104,10 @@ impl Config {
                 self.paths.landing_zone.display()
             );
         }
-        if self.scan.include_extensions.is_empty() {
-            bail!("scan.include_extensions must not be empty");
+        if self.scan.extension_filter == ExtensionFilter::Include
+            && self.scan.include_extensions.is_empty()
+        {
+            bail!("scan.include_extensions must not be empty when scan.extension_filter=include");
         }
         if self.clustering.gap_hours <= 0.0 || !self.clustering.gap_hours.is_finite() {
             bail!("clustering.gap_hours must be a positive finite number");
@@ -210,10 +207,14 @@ impl Config {
 
     /// True if the requested extension is one we are configured to ingest.
     pub fn accepts_extension(&self, ext: &str) -> bool {
-        self.scan
-            .include_extensions
-            .iter()
-            .any(|e| e.eq_ignore_ascii_case(ext))
+        let listed = |list: &[String]| list.iter().any(|e| e.eq_ignore_ascii_case(ext));
+        match self.scan.extension_filter {
+            ExtensionFilter::Include => listed(&self.scan.include_extensions),
+            ExtensionFilter::Exclude => {
+                crate::scanner::media_kind_for_extension(ext) != crate::types::MediaKind::Other
+                    && !listed(&self.scan.exclude_extensions)
+            }
+        }
     }
 
     /// Read-only snapshot safe to expose through the API (no secret values).
@@ -335,6 +336,15 @@ fn settings_override_path(config: &Config) -> PathBuf {
     config.paths.state_dir.join("settings.override.toml")
 }
 
+fn normalize_extensions(list: &[String]) -> Vec<String> {
+    list.iter()
+        .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|e| !e.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 fn absolute_lexical(path: &Path) -> anyhow::Result<PathBuf> {
     std::path::absolute(path).with_context(|| format!("resolve {}", path.display()))
 }
@@ -381,6 +391,17 @@ impl Default for PathsConfig {
     }
 }
 
+/// How the extension lists are interpreted during a landing-zone scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionFilter {
+    /// Import only the listed extensions (default).
+    #[default]
+    Include,
+    /// Import every recognized media type except the listed extensions.
+    Exclude,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScanConfig {
@@ -390,7 +411,9 @@ pub struct ScanConfig {
     pub settle_window_secs: u64,
     pub settle_max_wait_secs: u64,
     pub max_probe_concurrency: usize,
+    pub extension_filter: ExtensionFilter,
     pub include_extensions: Vec<String>,
+    pub exclude_extensions: Vec<String>,
 }
 
 impl Default for ScanConfig {
@@ -402,6 +425,8 @@ impl Default for ScanConfig {
             settle_window_secs: 10,
             settle_max_wait_secs: 30,
             max_probe_concurrency: 4,
+            extension_filter: ExtensionFilter::Include,
+            exclude_extensions: Vec::new(),
             include_extensions: [
                 "jpg", "jpeg", "png", "tif", "tiff", "heic", "heif", "webp", "avif", "mp4", "mov",
                 "m4v", "3gp", "mkv", "webm",
@@ -917,6 +942,34 @@ mod tests {
             applied.paths.landing_zone,
             PathBuf::from("/tmp/landing-settings-test")
         );
+    }
+
+    #[test]
+    fn extension_filter_modes() {
+        let mut config = Config::default();
+        assert!(config.accepts_extension("JPG"));
+        assert!(!config.accepts_extension("txt"));
+
+        config.scan.extension_filter = ExtensionFilter::Exclude;
+        config.scan.exclude_extensions = vec![" MOV ".into(), ".mp4".into()];
+        config.normalize();
+        assert_eq!(config.scan.exclude_extensions, vec!["mov", "mp4"]);
+        assert!(config.accepts_extension("jpg"));
+        assert!(!config.accepts_extension("mov"));
+        assert!(!config.accepts_extension("mp4"));
+        // Unknown formats are never imported in exclude mode.
+        assert!(!config.accepts_extension("txt"));
+
+        let dir = tempfile::tempdir().unwrap();
+        config.paths.landing_zone = dir.path().join("landing");
+        std::fs::create_dir_all(&config.paths.landing_zone).unwrap();
+        config.paths.archive_root = dir.path().join("archive");
+        config.paths.state_dir = dir.path().join("state");
+        assert!(config.validate().is_ok());
+
+        config.scan.extension_filter = ExtensionFilter::Include;
+        config.scan.include_extensions.clear();
+        assert!(config.validate().is_err());
     }
 
     #[test]

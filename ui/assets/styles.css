@@ -2143,3 +2143,44 @@ button:focus-visible, input:focus-visible, select:focus-visible, .nav-item:focus
   .page-head > .row { justify-content: flex-start; }
   .page-head > .row .btn.icon-only { margin-left: auto; }
 }
+
+/* Cancelled jobs, plain-English settings hints, and narrow review layout */
+.pill.cancelled {
+  background: rgba(147, 135, 121, .16);
+  border-color: #453e34;
+  color: #c0b2a3;
+}
+.settings-hint {
+  color: #8d8174;
+  font-size: .66rem;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.settings-bool {
+  align-items: flex-start;
+  padding-top: .55rem;
+}
+.settings-bool input { margin-top: .18rem; }
+.settings-bool-text {
+  display: flex;
+  flex-direction: column;
+  gap: .1rem;
+  min-width: 0;
+}
+.settings-bool.has-hint { padding-top: .15rem; }
+
+@media (max-width: 1100px) {
+  .review-head > div:first-child { flex: 1 1 100%; }
+  .review-head .review-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+}
+@media (max-width: 760px) {
+  .review-head { flex-wrap: wrap; }
+  .review-head h2,
+  .review-head .review-kicker code { overflow-wrap: anywhere; }
+  .review-sub { overflow-wrap: anywhere; }
+  .review-head .review-actions { gap: .4rem; }
+}

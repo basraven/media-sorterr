@@ -1,0 +1,180 @@
+# Getting started
+
+This guide takes you from zero to a reviewed, executed batch. It assumes a Linux
+machine; the flow is identical on macOS and Windows.
+
+## 1. Install
+
+Pick one:
+
+- **Release archive** — download the archive for your platform from
+  [Releases](https://github.com/basraven/media-sorterr/releases), extract it, and
+  put `media-sorterr` somewhere on your `PATH`.
+- **Container** — see [Docker](#docker) below.
+- **Source** — `cargo build --release` (Rust 1.85+).
+
+Verify:
+
+```bash
+media-sorterr --version
+```
+
+## 2. Create a configuration
+
+```bash
+cp config/example.toml media-sorterr.toml
+```
+
+Edit at least:
+
+```toml
+[paths]
+landing_zone = "/srv/photos/incoming"   # where new media arrives
+archive_root = "/srv/photos/archive"    # where sorted media goes
+state_dir    = "/srv/photos/.state"     # plans, ledgers, caches
+
+[scan]
+# Only import these types (default), or switch to exclude mode:
+extension_filter = "include"
+include_extensions = ["jpg", "jpeg", "heic", "png", "mp4", "mov"]
+
+[auth]
+mode = "dev"   # loopback only; see Authentication
+```
+
+`state_dir` is created automatically. Directories do not need to be empty.
+
+Run a configuration check without starting the server:
+
+```bash
+media-sorterr --config media-sorterr.toml config
+```
+
+## 3. Start the console
+
+```bash
+media-sorterr --config media-sorterr.toml serve
+# open http://127.0.0.1:8787
+```
+
+Logs go to stderr. Use `RUST_LOG=debug` for more detail and
+`logging.json = true` for structured logs.
+
+> **Warning:** the default `auth.mode = "dev"` trusts every request. It is
+> refused on non-loopback binds unless you set
+> `auth.dev_bypass_confirm = true`. Do not expose dev mode to a LAN or the
+> internet.
+
+## 4. Run your first batch
+
+1. **Analyze landing zone** (Overview or Review).
+   The job scans, reads metadata, groups files into events, and writes a draft
+   plan. Nothing is moved. Files that are still being copied are skipped until
+   they settle.
+2. Open **Review**. Check:
+   - event captions such as `Walk - Mariamunsterpad`;
+   - low-confidence groups (orange);
+   - duplicate and already-archived flags;
+   - destination paths in the tree preview.
+   Edit any caption, time, place, or target path that is wrong. Deny files you
+   do not want.
+3. **Approve plan**. If some items are still pending, the console offers
+   *Approve remaining* or individual decisions.
+4. **Execute approved**. Copy is the default; move is available per plan,
+   cluster, or item. Every source is re-hashed before transfer.
+5. Open **Ledgers** to see per-item status. **Rollback** reverses the batch with
+   hash checks.
+
+## 5. Archive cleanup (optional)
+
+**Scan archive for duplicates** builds a draft plan from files already in the
+archive. Approving and executing it moves non-keeper copies into
+`<archive_root>/.media-sorterr/quarantine/<batch>/...`. Nothing is deleted, and
+the move is ledgered and reversible. Inspect quarantine before deleting anything
+manually.
+
+## 6. Change settings
+
+Open **Settings** (`/#view=system`). Changes are validated, written to
+`<state_dir>/settings.override.toml`, and applied to the next scan or batch.
+Running jobs keep the settings they started with.
+
+Startup-only values remain read-only in the UI: `server.bind`,
+`paths.state_dir`, `auth`, and `logging`. Change those in TOML or environment
+variables and restart.
+
+See [CONFIGURATION.md](CONFIGURATION.md) for every option.
+
+## 7. Cancel a run
+
+Open **Jobs**. Any queued or running job shows **Cancel run**. Cancellation is
+cooperative: the engine stops between files/stages.
+
+- Cancelling an analysis discards the unfinished plan (nothing was written).
+- Cancelling an execution keeps the partial ledger. Roll it back from
+  **Ledgers** if you want to undo the files that already moved.
+
+## Authentication
+
+For anything beyond loopback, put the console behind Authentik (or any reverse
+proxy that injects identity headers) and use `forward_auth`:
+
+```toml
+[auth]
+mode = "forward_auth"
+
+[auth.forward_auth]
+user_header = "X-Authentik-Username"
+groups_header = "X-Authentik-Groups"
+trusted_proxies = ["172.18.0.0/16"]     # proxy addresses only
+allowed_groups = ["media-admins"]        # empty = any authenticated user
+shared_secret_header = "X-Media-Sorterr-Auth"
+shared_secret_env = "MEDIA_SORTER_FORWARD_AUTH_SECRET"
+```
+
+Set the secret in the environment of both the proxy and media-sorterr. Bind
+media-sorterr to a private interface or container network; the proxy is the only
+public entry point.
+
+Validated settings changes are authenticated, but every authenticated user can
+change operational behavior. Use `allowed_groups` to restrict access to admins.
+
+## Docker
+
+The image expects a configuration file and three volumes:
+
+```bash
+docker run -d --name media-sorterr -p 8888:8787 \
+  -v "$PWD/config/docker.toml:/config/docker.toml:ro" \
+  -v /srv/photos/incoming:/incoming \
+  -v /srv/photos/archive:/archive \
+  -v media-sorterr-state:/state \
+  -e MEDIA_SORTER_CONFIG=/config/docker.toml \
+  ghcr.io/basraven/media-sorterr:latest
+```
+
+`config/docker.toml` uses dev auth as a demo. Put the container behind your
+proxy and switch to `forward_auth` before exposing it. The container runs as an
+unprivileged user; make sure the mounted folders are writable by it (the image
+uses UID/GID `media`, 100:101 by default).
+
+Images are built for `linux/amd64` and `linux/arm64` on each release.
+
+## Windows notes
+
+- Use absolute paths in TOML (`C:/Photos/incoming`). Forward slashes avoid
+  escaping issues.
+- The binary is a normal console application; run it from Task Scheduler or a
+  service wrapper such as NSSM for unattended use.
+- Long paths are supported when Windows long-path support is enabled.
+
+## Updating
+
+Download the new archive and replace the binary. State files are schema-versioned;
+back up `state_dir` before major upgrades. There is no database to migrate.
+
+## Next steps
+
+- [CONFIGURATION.md](CONFIGURATION.md) — every setting explained.
+- [TROUBLESHOOTING.md](TROUBLESHOOTING.md) — when something does not behave.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — how the pipeline and ledgers work.

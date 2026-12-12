@@ -30,10 +30,16 @@ settle_window_secs = 10
 # 0 = plan only files that are already settled; new arrivals are handled next run.
 settle_max_wait_secs = 30
 max_probe_concurrency = 4
+# include | exclude
+#   include = import only the listed extensions (default)
+#   exclude = import every recognized photo/video type except the listed ones
+extension_filter = "include"
 include_extensions = [
   "jpg", "jpeg", "png", "tif", "tiff", "heic", "heif", "webp", "avif",
   "mp4", "mov", "m4v", "3gp", "mkv", "webm",
 ]
+# Only used when extension_filter = "exclude". Empty = import all supported types.
+exclude_extensions = []
 
 [clustering]
 gap_hours = 6.0

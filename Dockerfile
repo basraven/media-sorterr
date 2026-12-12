@@ -17,6 +17,6 @@ RUN addgroup -S media && adduser -S -G media media \
 USER media
 EXPOSE 8787
 VOLUME ["/state", "/incoming", "/archive"]
-HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://127.0.0.1:8787/healthz >/dev/null || exit 1
+HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://127.0.0.1:8787/api/health >/dev/null || exit 1
 ENTRYPOINT ["media-sorterr"]
 CMD ["serve"]

@@ -3,6 +3,7 @@ use std::sync::{Arc, RwLock};
 
 use chrono::{DateTime, Utc};
 use media_sorterr_core::types::{AnalysisProgress, ExecutionProgress};
+use media_sorterr_core::CancelToken;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -13,11 +14,15 @@ pub enum JobStatus {
     Running,
     Succeeded,
     Failed,
+    Cancelled,
 }
 
 impl JobStatus {
     pub fn is_terminal(self) -> bool {
-        matches!(self, JobStatus::Succeeded | JobStatus::Failed)
+        matches!(
+            self,
+            JobStatus::Succeeded | JobStatus::Failed | JobStatus::Cancelled
+        )
     }
 }
 
@@ -56,6 +61,7 @@ pub struct JobRecord {
 #[derive(Debug, Default)]
 pub struct JobManager {
     jobs: RwLock<BTreeMap<String, JobRecord>>,
+    cancels: RwLock<BTreeMap<String, CancelToken>>,
 }
 
 impl JobManager {
@@ -89,7 +95,48 @@ impl JobManager {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(record.id.clone(), record.clone());
+        self.cancels
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(record.id.clone(), CancelToken::new());
         record
+    }
+
+    /// Cancellation flag for a job, if it is still tracked.
+    pub fn token(&self, id: &str) -> Option<CancelToken> {
+        self.cancels
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+    }
+
+    /// Request cancellation. Returns `None` when the job is unknown or already
+    /// finished; the engine observes the flag between files/stages.
+    pub fn cancel_request(&self, id: &str) -> Option<JobRecord> {
+        let token = self.token(id)?;
+        let job = self.get(id)?;
+        if job.status.is_terminal() {
+            return None;
+        }
+        token.cancel();
+        self.update(id, |job| {
+            job.message = "cancelling - finishing the current step".into();
+            push_event(job, "cancel requested");
+        });
+        self.get(id)
+    }
+
+    pub fn cancelled(&self, id: &str, message: impl Into<String>) {
+        self.update(id, |job| {
+            let message = message.into();
+            job.status = JobStatus::Cancelled;
+            job.stage = "cancelled".into();
+            job.message = message.clone();
+            job.error = None;
+            job.finished_at = Some(Utc::now());
+            push_event(job, &message);
+        });
     }
 
     pub fn list(&self) -> Vec<JobRecord> {

@@ -8,6 +8,7 @@ use chrono::{NaiveDateTime, Utc};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
+use crate::cancel::CancelToken;
 use crate::cluster::{
     aggregate_labels, cluster_confidence, cluster_members, infer_activity,
     visual_confidence_average, ClusterMember,
@@ -120,7 +121,21 @@ impl Engine {
     where
         F: Fn(AnalysisProgress) + Send + Sync,
     {
+        self.analyze_with_cancel(progress, CancelToken::new()).await
+    }
+
+    /// Cancellable variant of [`Engine::analyze`] used by the web console.
+    pub async fn analyze_with_cancel<F>(
+        &self,
+        progress: F,
+        cancel: CancelToken,
+    ) -> Result<AnalysisPlan>
+    where
+        F: Fn(AnalysisProgress) + Send + Sync,
+    {
+        crate::cancel::check(&cancel)?;
         let _guard = self.mutation_lock.lock().await;
+        crate::cancel::check(&cancel)?;
         let started = Utc::now();
         let batch_id = new_batch_id();
         let landing_zone = absolute(&self.config.paths.landing_zone)?;
@@ -149,6 +164,7 @@ impl Engine {
         })
         .await
         .context("scan task failed")??;
+        crate::cancel::check(&cancel)?;
 
         let mut plan_warnings = report.warnings.clone();
         if !report.pending.is_empty() {
@@ -188,10 +204,12 @@ impl Engine {
         }
 
         let mut working = self
-            .probe_files(&progress, &report.ready, &mut plan_warnings)
-            .await;
+            .probe_files(&cancel, &progress, &report.ready, &mut plan_warnings)
+            .await?;
+        crate::cancel::check(&cancel)?;
         self.visual_pass(&progress, &mut working, &mut plan_warnings)
             .await;
+        crate::cancel::check(&cancel)?;
 
         let mut order: Vec<usize> = (0..working.len()).collect();
         order.sort_by_key(|&i| working[i].capture_time);
@@ -384,7 +402,8 @@ impl Engine {
             vec![],
         );
         self.recompute_targets(&mut plan)?;
-        self.apply_dedupe(&mut plan, &progress).await?;
+        self.apply_dedupe(&mut plan, &progress, &cancel).await?;
+        crate::cancel::check(&cancel)?;
         plan.recompute_summary();
         self.state.save_plan(&plan)?;
         self.state.append_event(
@@ -418,10 +437,11 @@ impl Engine {
 
     async fn probe_files<F>(
         &self,
+        cancel: &CancelToken,
         progress: &F,
         ready: &[LandingFile],
         plan_warnings: &mut Vec<String>,
-    ) -> Vec<WorkingItem>
+    ) -> Result<Vec<WorkingItem>>
     where
         F: Fn(AnalysisProgress) + Send + Sync,
     {
@@ -430,6 +450,7 @@ impl Engine {
         let mut done = 0usize;
         let total = ready.len();
         for chunk in ready.chunks(concurrency) {
+            crate::cancel::check(cancel)?;
             let mut set: JoinSet<(usize, Result<ProbeResult>, Result<String>)> = JoinSet::new();
             for (offset, file) in chunk.iter().enumerate() {
                 let probe = self.probe.clone();
@@ -588,7 +609,7 @@ impl Engine {
                 w.flags.insert(ItemFlag::ProbeFailed);
             }
         }
-        working
+        Ok(working)
     }
 
     async fn visual_pass<F>(
@@ -946,10 +967,16 @@ impl Engine {
         Ok(())
     }
 
-    async fn apply_dedupe<F>(&self, plan: &mut AnalysisPlan, progress: &F) -> Result<()>
+    async fn apply_dedupe<F>(
+        &self,
+        plan: &mut AnalysisPlan,
+        progress: &F,
+        cancel: &CancelToken,
+    ) -> Result<()>
     where
         F: Fn(AnalysisProgress) + Send + Sync,
     {
+        crate::cancel::check(cancel)?;
         use crate::config::DedupeMode;
         if self.config.dedupe.mode == DedupeMode::Off || plan.items.is_empty() {
             return Ok(());
@@ -977,13 +1004,7 @@ impl Engine {
                 "indexing existing archive for already-archived detection",
                 vec![],
             );
-            match index_archive_blocking(
-                &archive_root_abs,
-                &quarantine,
-                self.config.scan.include_extensions.clone(),
-            )
-            .await
-            {
+            match index_archive_blocking(&archive_root_abs, &quarantine, &self.config).await {
                 Ok(seeded) => {
                     index = seeded;
                     self.state.save_archive_index(&index)?;
@@ -1001,6 +1022,7 @@ impl Engine {
         let mut exact_seen: HashMap<String, PathBuf> = HashMap::new();
         let mut perceptual_seen: Vec<(PathBuf, u64)> = Vec::new();
         for item in &mut plan.items {
+            crate::cancel::check(cancel)?;
             if item.sha256.is_empty() {
                 continue;
             }
@@ -1445,10 +1467,11 @@ fn template_context(item: &PlanItem, cluster: Option<&Cluster>) -> TemplateConte
 async fn index_archive_blocking(
     archive_root: &Path,
     quarantine: &Path,
-    extensions: Vec<String>,
+    config: &Config,
 ) -> Result<ArchiveIndexFile> {
     let root = archive_root.to_path_buf();
     let quarantine = quarantine.to_path_buf();
+    let config = config.clone();
     tokio::task::spawn_blocking(move || -> Result<ArchiveIndexFile> {
         let mut index = ArchiveIndexFile::default();
         if !root.is_dir() {
@@ -1472,7 +1495,7 @@ async fn index_archive_blocking(
                 .and_then(|e| e.to_str())
                 .map(|e| e.to_ascii_lowercase())
                 .unwrap_or_default();
-            if !extensions.iter().any(|allowed| allowed == &ext) {
+            if !config.accepts_extension(&ext) {
                 continue;
             }
             let metadata = match entry.metadata() {

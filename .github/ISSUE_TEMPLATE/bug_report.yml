@@ -1,0 +1,59 @@
+name: Bug report
+description: Something is broken or unsafe
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. For security issues use the private flow in SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: media-sorterr version
+      placeholder: output of `media-sorterr --version`
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      placeholder: Ubuntu 24.04 x86_64, macOS 15 arm64, Windows 11 x64, Docker
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Expected vs actual behavior. Redact personal paths and secrets.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. config section ...
+        2. click Analyze ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Run with RUST_LOG=debug and paste the relevant lines.
+      render: text
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Analysis / planning
+        - Review UI
+        - Execution / transfers
+        - Rollback
+        - Archive dedup
+        - Settings
+        - Authentication
+        - Packaging / release
+        - Other
