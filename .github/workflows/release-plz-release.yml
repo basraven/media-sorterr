@@ -6,6 +6,9 @@ on:
 
 permissions:
   contents: write
+  # Needed to map the merged release PR back to the tagged commit when
+  # release_always = false.
+  pull-requests: read
 
 concurrency:
   group: release-plz-release
