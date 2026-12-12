@@ -99,9 +99,10 @@ while internal crates share the same version without separate releases.
 
    and publishes `ghcr.io/<owner>/media-sorterr:<version>` and `:latest`.
 
-If the artifact workflow did not run (no PAT configured), open **Actions →
-release artifacts → Run workflow**, enter the tag (for example `v0.2.0`), and
-run it.
+Without a PAT, the release workflow dispatches `release-artifacts.yml` itself
+after tagging, so binaries are still built automatically. If that dispatch ever
+fails, open **Actions → release artifacts → Run workflow**, enter the tag (for
+example `v0.2.0`), and run it.
 
 ## Manual checks before merging a release PR
 

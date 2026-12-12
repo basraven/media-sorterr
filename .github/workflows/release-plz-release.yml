@@ -9,6 +9,8 @@ permissions:
   # Needed to map the merged release PR back to the tagged commit when
   # release_always = false.
   pull-requests: read
+  # Used to dispatch the artifact workflow when no PAT is configured.
+  actions: write
 
 concurrency:
   group: release-plz-release
@@ -26,8 +28,27 @@ jobs:
           # Use a PAT when available: tags pushed with GITHUB_TOKEN do not
           # trigger the artifact workflow.
           token: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
-      - uses: release-plz/action@v0.5
+      - id: release
+        uses: release-plz/action@v0.5
         with:
           command: release
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}
+      - name: Dispatch artifact build without a PAT
+        if: ${{ steps.release.outputs.releases_created == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HAS_PAT: ${{ secrets.RELEASE_PLZ_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_PAT" = "true" ]; then
+            echo "RELEASE_PLZ_TOKEN is set; the tag push starts the artifact workflow."
+            exit 0
+          fi
+          tag=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          if [ -z "$tag" ]; then
+            echo "No version tag found; nothing to dispatch."
+            exit 0
+          fi
+          echo "Dispatching release-artifacts for $tag"
+          gh workflow run release-artifacts.yml --ref main -f tag="$tag"
