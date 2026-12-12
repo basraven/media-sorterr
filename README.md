@@ -248,11 +248,14 @@ Screenshots land in `.local/visual/`.
 
 Releases are fully automated:
 
-- **release-plz** opens a version-bump + changelog PR after merges to `main`.
-- Merging that PR creates a `vX.Y.Z` tag and GitHub release.
-- GitHub Actions builds Linux (glibc-friendly static musl, x86_64 + arm64),
-  macOS (Intel + Apple Silicon), and Windows x64 archives, attaches SHA-256
-  checksums, and publishes a multi-arch container image.
+- `feat`, `fix`, `perf`, `refactor`, and breaking-change merges make
+  **release-plz** open a version-bump + changelog PR. Docs, CI, chore, and
+  dependency-only merges ride along with the next real release.
+- CI on that PR is required; a successful run auto-merges it.
+- Merging creates a `vX.Y.Z` tag and GitHub release.
+- GitHub Actions builds Linux (static musl, x86_64 + arm64), macOS (Intel +
+  Apple Silicon), and Windows x64 archives, attaches SHA-256 checksums, and
+  publishes a multi-arch container image.
 
 Maintainers never edit versions by hand. See
 [docs/RELEASING.md](docs/RELEASING.md) for the one-time token setup and manual
