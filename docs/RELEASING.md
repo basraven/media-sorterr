@@ -80,6 +80,21 @@ while internal crates share the same version without separate releases.
 
 4. Optionally protect `main` and require the CI check before merging.
 
+## Automatic merging
+
+`auto-merge.yml` listens for successful CI runs on pull requests and merges:
+
+- **release PRs** from `release-plz-*` branches that carry the `release` label,
+  using a merge commit;
+- **Dependabot PRs** from `dependabot/*` branches authored by `dependabot[bot]`,
+  using a squash merge.
+
+It only runs when `RELEASE_PLZ_TOKEN` is configured, because merges performed
+with the default `GITHUB_TOKEN` would not trigger the release workflow. It also
+checks that CI ran for the PR's current head commit, so force-pushed or updated
+PRs wait for their own green run. Major dependency updates are not special-cased:
+they merge only if the full CI matrix passes.
+
 ## First release
 
 1. Merge at least one `feat:` or `fix:` commit to `main`.
