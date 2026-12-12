@@ -23,6 +23,7 @@ pr_labels = ["release"]
 [[package]]
 name = "media-sorterr"
 git_tag_name = "v{{version}}"
+git_release_name = "v{{version}}"
 changelog_path = "CHANGELOG.md"
 
 # Internal crates share the workspace version but do not get their own

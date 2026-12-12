@@ -39,15 +39,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HAS_PAT: ${{ secrets.RELEASE_PLZ_TOKEN != '' }}
+          RELEASES: ${{ steps.release.outputs.releases }}
         run: |
           set -euo pipefail
           if [ "$HAS_PAT" = "true" ]; then
             echo "RELEASE_PLZ_TOKEN is set; the tag push starts the artifact workflow."
             exit 0
           fi
-          tag=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
-          if [ -z "$tag" ]; then
-            echo "No version tag found; nothing to dispatch."
+          # release-plz tags server-side; the tag is not fetched locally.
+          tag=$(jq -r '.releases[] | select(.package_name == "media-sorterr") | .tag' <<< "$RELEASES" | head -n 1)
+          if [ -z "$tag" ] || [ "$tag" = "null" ]; then
+            echo "No media-sorterr tag in release output; nothing to dispatch."
             exit 0
           fi
           echo "Dispatching release-artifacts for $tag"
