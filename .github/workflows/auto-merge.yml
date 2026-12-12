@@ -13,8 +13,9 @@ permissions:
   contents: write
   pull-requests: write
 
+# Serialize merges so one merge cannot invalidate another PR's mergeability.
 concurrency:
-  group: auto-merge-${{ github.event.workflow_run.head_branch }}
+  group: auto-merge
   cancel-in-progress: false
 
 jobs:
@@ -65,7 +66,15 @@ jobs:
                   ;;
               esac
               echo "Merging release PR #$number"
-              gh pr merge "$number" --repo "$REPO" --merge --delete-branch
+              for attempt in 1 2 3 4 5; do
+                if gh pr merge "$number" --repo "$REPO" --merge --delete-branch; then
+                  exit 0
+                fi
+                echo "Merge attempt $attempt failed (base may have moved); retrying."
+                sleep 15
+              done
+              echo "Could not merge release PR #$number"
+              exit 1
               ;;
             dependabot/*)
               # gh reports the login as app/dependabot; the REST API uses dependabot[bot].
@@ -74,7 +83,15 @@ jobs:
                 exit 0
               fi
               echo "Merging Dependabot PR #$number"
-              gh pr merge "$number" --repo "$REPO" --squash --delete-branch
+              for attempt in 1 2 3 4 5; do
+                if gh pr merge "$number" --repo "$REPO" --squash --delete-branch; then
+                  exit 0
+                fi
+                echo "Merge attempt $attempt failed (base may have moved); retrying."
+                sleep 15
+              done
+              echo "Could not merge Dependabot PR #$number"
+              exit 1
               ;;
             *)
               echo "Not an auto-merge branch: $BRANCH"
