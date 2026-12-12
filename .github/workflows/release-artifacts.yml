@@ -83,8 +83,9 @@ jobs:
             cp "target/${{ matrix.target }}/release/media-sorterr" "dist/${name}/"
             cp README.md LICENSE "dist/${name}/"
             tar -czf "dist/${name}.tar.gz" -C dist "${name}"
-            rm -rf "dist/${name}"
           fi
+          # Upload only the archive, never the staging directory.
+          rm -rf "dist/${name}"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
@@ -104,7 +105,8 @@ jobs:
       - name: Generate checksums
         run: |
           cd release
-          sha256sum ./* > SHA256SUMS
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -print0             | sort -z | xargs -0 sha256sum > SHA256SUMS
+          cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
