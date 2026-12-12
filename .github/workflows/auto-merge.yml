@@ -68,7 +68,8 @@ jobs:
               gh pr merge "$number" --repo "$REPO" --merge --delete-branch
               ;;
             dependabot/*)
-              if [ "$author" != "dependabot[bot]" ]; then
+              # gh reports the login as app/dependabot; the REST API uses dependabot[bot].
+              if [ "$author" != "app/dependabot" ] && [ "$author" != "dependabot[bot]" ]; then
                 echo "Unexpected author '$author' for a Dependabot branch; skipping."
                 exit 0
               fi
