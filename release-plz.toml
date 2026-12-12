@@ -19,6 +19,9 @@ git_only = true
 release_always = false
 semver_check = false
 pr_labels = ["release"]
+# Only feature/fix/perf/refactor commits need a new release. Docs, CI, tests,
+# and chores are still merged and appear in the history but do not bump.
+release_commits = "^(feat|fix|perf|refactor)(\\([^)]*\\))?!?:"
 
 [[package]]
 name = "media-sorterr"
