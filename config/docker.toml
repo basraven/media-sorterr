@@ -1,0 +1,62 @@
+# Container-oriented configuration. Mount this file read-only at /config and set
+# MEDIA_SORTER_CONFIG=/config/docker.toml.
+#
+# SECURITY: auth.mode=dev with dev_bypass_confirm=true is an explicit, unauthenticated
+# demo. Put the container behind Authentik/reverse-proxy forward-auth (or a private
+# network) before exposing it. See docs/ARCHITECTURE.md §3 Authentication.
+
+[server]
+bind = "0.0.0.0:8787"
+public_url = "http://localhost:8787"
+
+[paths]
+landing_zone = "/incoming"
+archive_root = "/archive"
+state_dir = "/state"
+create_archive_root = true
+
+[scan]
+settle_window_secs = 10
+settle_max_wait_secs = 30
+max_probe_concurrency = 4
+
+[clustering]
+gap_hours = 6.0
+
+[folders]
+folder_template = "{year}/{month}-{activity}"
+filename_template = "{original_name}"
+
+[transfer]
+default_mode = "copy"
+verify_source_unchanged = true
+
+[dedupe]
+mode = "exact"
+check_archive = true
+index_archive_on_first_run = true
+
+[archive_dedup]
+mode = "perceptual"
+keeper = "oldest"
+quarantine_dir = ".media-sorterr/quarantine"
+max_perceptual_compare = 10000000
+
+[inference]
+backend = "local"
+device = "cpu"
+visual_analysis = true
+
+[geocoding]
+enabled = true
+
+[metadata]
+write_back = false
+sidecar_xmp = true
+
+[auth]
+mode = "dev"
+dev_bypass_confirm = true
+
+[notifications.ntfy]
+enabled = false

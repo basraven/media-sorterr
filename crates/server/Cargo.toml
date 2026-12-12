@@ -1,0 +1,24 @@
+[package]
+name = "media-sorterr-server"
+description = "Axum API, authentication, jobs, notifications, and embedded GUI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+media-sorterr-core.workspace = true
+media-sorterr-media.workspace = true
+anyhow.workspace = true
+arc-swap.workspace = true
+axum.workspace = true
+chrono.workspace = true
+include_dir.workspace = true
+mime_guess.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true

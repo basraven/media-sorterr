@@ -1,3 +1,13 @@
+/target/
+/.local/
+/state/
+/archive/
+/test-content/
+*.tmp
+*.log
+.DS_Store
+media-sorterr.toml
+
 # Beads / Dolt files (added by bd init)
 .dolt/
 *.db

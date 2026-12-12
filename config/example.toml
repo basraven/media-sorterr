@@ -1,0 +1,177 @@
+# media-sorterr — complete example configuration.
+# Every value below is a default unless marked otherwise.
+# Environment overrides: MEDIA_SORTER_<SECTION>__<KEY>, e.g.
+#   MEDIA_SORTER_PATHS__LANDING_ZONE=/srv/incoming
+#   MEDIA_SORTER_AUTH__MODE=forward_auth
+# Secrets are referenced by env-var name, never written here.
+
+[server]
+bind = "127.0.0.1:8787"
+# Public base URL used in notifications / future OIDC redirects.
+public_url = "http://localhost:8787"
+# Max JSON request body for approval edits.
+max_body_bytes = 2_097_152
+# Graceful shutdown timeout.
+
+[paths]
+# Commit 1 only reads from here. Can be a host mount.
+landing_zone = "./test-content"
+archive_root = "./archive"
+state_dir = "./state"
+# Optional: create archive_root on first execution (never during analysis).
+create_archive_root = true
+
+[scan]
+recursive = true
+follow_symlinks = false
+ignore_hidden = true
+settle_window_secs = 10
+# Analysis waits up to this long for already-observed files to settle.
+# 0 = plan only files that are already settled; new arrivals are handled next run.
+settle_max_wait_secs = 30
+max_probe_concurrency = 4
+include_extensions = [
+  "jpg", "jpeg", "png", "tif", "tiff", "heic", "heif", "webp", "avif",
+  "mp4", "mov", "m4v", "3gp", "mkv", "webm",
+]
+
+[clustering]
+gap_hours = 6.0
+# If both points are known and the jump exceeds this, split even within the time gap.
+spatial_split_km = 100.0
+# Fill missing timestamp/GPS/device from the nearest cluster neighbor.
+extrapolate_time = true
+extrapolate_gps = true
+extrapolate_device = true
+# Max time distance for a neighbor's GPS/time to be borrowed.
+neighbor_max_gap_minutes = 240
+low_confidence_threshold = 0.62
+# Activity confidence below this is flagged in the GUI.
+activity_confidence_threshold = 0.55
+# Clusters smaller than this are always flagged for review.
+min_cluster_size_for_confidence = 3
+# Optional local offset (minutes east of UTC) used when neither EXIF nor a
+# cluster neighbor records one. Also converts UTC QuickTime times to local.
+# Example: 120 for CEST. Unset = no assumption.
+# default_utc_offset_minutes = 120
+
+[folders]
+# Tokens: {year} {month} {day} {weekday} {activity} {device} {make} {model}
+#         {city} {country} {original_name} {filename} {ext} {cluster}
+folder_template = "{year}/{month}-{activity}"
+# Stem template. The original extension is appended unless {ext} is present.
+filename_template = "{original_name}"
+sanitize_max_segment_len = 120
+# rename | skip   (overwrite is intentionally not implemented)
+on_collision = "rename"
+collision_suffix = "-{n}"
+
+[transfer]
+# Global default; per-plan/per-cluster/per-item can override.
+default_mode = "copy"
+# Re-hash sources immediately before transfer; changed sources fail the item.
+verify_source_unchanged = true
+preserve_mtime = true
+# Refuse to execute if any item is still pending (GUI offers approve-all).
+require_all_items_decided = true
+
+[dedupe]
+# off | exact | perceptual
+mode = "exact"
+perceptual_threshold = 8
+check_archive = true
+reimport_already_archived = false
+# Scan the existing archive once to seed archive-index.json. Required for
+# "already archived" detection on a pre-existing library; can be slow on first
+# run (the job reports progress). Set false if you only want app-recorded entries.
+index_archive_on_first_run = true
+
+[archive_dedup]
+# Archive-side Commit 1 scan. Duplicate cleanup is always reviewed/approved and
+# moves files into quarantine; it never deletes.
+# exact | perceptual   (perceptual includes exact grouping too)
+mode = "perceptual"
+# oldest | newest | largest | shortest_path
+keeper = "oldest"
+perceptual_threshold = 8
+# Safety bound for the O(n^2) perceptual comparison stage. If exceeded, the scan
+# falls back to exact dedup and warns.
+max_perceptual_compare = 10_000_000
+# Relative to archive_root, must be a safe relative path.
+quarantine_dir = ".media-sorterr/quarantine"
+ignore_hidden = true
+
+[inference]
+# local | remote
+backend = "local"
+# auto | cpu | gpu. Local heuristic is CPU; gpu falls back with a warning until
+# the optional ONNX backend is compiled in. Remote workers may be GPU.
+device = "auto"
+visual_analysis = true
+# Only decode images up to this many pixels (defends against decompression bombs).
+max_image_pixels = 80_000_000
+onnx_model_path = ""
+remote_url = ""
+remote_api_key_env = "MEDIA_SORTER_WORKER_TOKEN"
+remote_timeout_secs = 60
+
+[geocoding]
+# Coordinates are sent to the configured reverse-geocoding endpoint when enabled.
+# Set false for fully offline analysis.
+enabled = true
+provider = "nominatim"
+endpoint = "https://nominatim.openstreetmap.org/reverse"
+user_agent = "media-sorterr/0.1 (self-hosted media organizer)"
+cache_ttl_days = 365
+# Nominatim asks for max 1 request/second.
+min_interval_ms = 1100
+
+[metadata]
+# Write-back is a Commit 2 action and is opt-in. Read-only analysis never writes.
+write_back = false
+# gps | capture_time | activity | make | model | city | country
+write_back_fields = ["gps", "capture_time", "activity", "city", "country", "make", "model"]
+# XMP sidecar writing is implemented; rewriting original EXIF is not.
+sidecar_xmp = true
+
+[notifications.ntfy]
+enabled = false
+server = "https://ntfy.sh"
+topic = ""
+# min | low | default | high | urgent
+priority = "default"
+token_env = "NTFY_TOKEN"
+notify_on_job_complete = true
+notify_on_approval_required = true
+notify_on_failure = true
+
+[auth]
+# forward_auth (recommended behind Authentik) | dev | oidc
+mode = "dev"
+# Required before a non-loopback dev bind is allowed.
+dev_bypass_confirm = false
+
+[auth.forward_auth]
+user_header = "X-Authentik-Username"
+groups_header = "X-Authentik-Groups"
+# Optional shared secret injected by the reverse proxy.
+shared_secret_header = "X-Media-Sorterr-Auth"
+shared_secret_env = "MEDIA_SORTER_FORWARD_AUTH_SECRET"
+# If non-empty, only accept forwarded identity from these peer IPs.
+trusted_proxies = []
+# Empty = any authenticated user; otherwise require one of these groups.
+allowed_groups = []
+
+[auth.oidc]
+# Reserved for the native Authentik OIDC flow (see beads media-sorterr-4wt).
+issuer = ""
+client_id = ""
+client_secret_env = "MEDIA_SORTER_OIDC_CLIENT_SECRET"
+redirect_url = ""
+scopes = ["openid", "profile", "email"]
+allowed_groups = []
+
+[logging]
+# trace | debug | info | warn | error  (overridable with RUST_LOG)
+level = "info"
+json = false

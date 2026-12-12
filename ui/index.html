@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>media-sorterr · admin</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <div id="drawer-backdrop" class="drawer-backdrop"></div>
+
+    <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+      <div class="brand">
+        <div class="brand-mark">MS</div>
+        <div class="brand-copy">
+          <h1>media-sorterr</h1>
+          <p>Media operations console</p>
+        </div>
+        <button id="sidebar-close" class="icon-btn mobile-only" aria-label="Close navigation">✕</button>
+      </div>
+
+      <nav class="nav" aria-label="Sections">
+        <button class="nav-item" data-view="overview"><span class="nav-icon">◫</span><span>Overview</span></button>
+        <button class="nav-item" data-view="review"><span class="nav-icon">☑</span><span>Review</span><span id="nav-review-badge" class="nav-badge hidden"></span></button>
+        <button class="nav-item" data-view="jobs"><span class="nav-icon">◷</span><span>Jobs</span><span id="nav-jobs-badge" class="nav-badge hidden"></span></button>
+        <button class="nav-item" data-view="ledgers"><span class="nav-icon">▤</span><span>Ledgers</span><span id="nav-ledgers-badge" class="nav-badge hidden"></span></button>
+        <button class="nav-item" data-view="system"><span class="nav-icon">⚙</span><span>Settings</span></button>
+      </nav>
+
+      <div class="sidebar-section plans-section">
+        <div class="sidebar-heading">
+          <span>Plans</span>
+          <span id="plan-count" class="muted small">0</span>
+        </div>
+        <div id="plan-list" class="plan-list"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="health-line">
+          <span id="health-dot" class="status-dot"></span>
+          <div>
+            <div id="health-text" class="small">connecting…</div>
+            <div id="health-meta" class="muted tiny"></div>
+          </div>
+        </div>
+        <button class="btn ghost tiny full" id="sidebar-system">Open settings</button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <button id="menu-toggle" class="icon-btn menu-toggle" aria-label="Toggle navigation" aria-expanded="true" title="Toggle navigation (Ctrl+B)">
+          <span class="hamburger" aria-hidden="true"><span></span><span></span><span></span></span>
+        </button>
+
+        <div class="topbar-title">
+          <div class="crumbs"><span id="crumb-root">media-sorterr</span><span class="crumb-sep">/</span><span id="crumb-current">Overview</span></div>
+          <h2 id="view-title">Overview</h2>
+        </div>
+
+        <div class="topbar-search">
+          <span class="search-icon" id="search-icon">⌕</span>
+          <input id="global-search" type="search" autocomplete="off" spellcheck="false" placeholder="Search plans, items, paths, jobs…">
+          <kbd>/</kbd>
+        </div>
+
+        <div class="topbar-actions">
+          <button id="analyze-landing" class="btn primary">Analyze landing</button>
+          <button id="analyze-archive" class="btn secondary">Scan archive</button>
+          <button id="command-open" class="btn ghost icon-only" title="Command palette (Ctrl+K)" aria-label="Open command palette">⌘</button>
+          <button id="refresh" class="btn ghost icon-only" title="Refresh data" aria-label="Refresh data">⟳</button>
+        </div>
+      </header>
+
+      <div id="banner" class="banner hidden"></div>
+
+      <main class="content">
+        <section id="view-overview" class="view hidden" aria-labelledby="view-title"></section>
+        <section id="view-review" class="view hidden"></section>
+        <section id="view-jobs" class="view hidden"></section>
+        <section id="view-ledgers" class="view hidden"></section>
+        <section id="view-system" class="view hidden"></section>
+      </main>
+    </div>
+  </div>
+
+  <div id="command" class="overlay hidden" role="dialog" aria-modal="true" aria-label="Command palette">
+    <div class="command-box">
+      <div class="command-input-wrap">
+        <span id="command-symbol">⌘</span>
+        <input id="command-input" type="text" autocomplete="off" placeholder="Type a command or plan name…">
+        <kbd>esc</kbd>
+      </div>
+      <div id="command-list" class="command-list"></div>
+    </div>
+  </div>
+
+  <div id="detail" class="overlay detail-overlay hidden" role="dialog" aria-modal="true" aria-label="Item details">
+    <div class="detail-sheet">
+      <div id="detail-head" class="detail-head"></div>
+      <div id="detail-body" class="detail-body"></div>
+    </div>
+  </div>
+
+  <div id="preview" class="overlay preview-overlay hidden" role="dialog" aria-modal="true" aria-label="Media preview">
+    <div class="preview-box">
+      <button id="preview-close" class="icon-btn preview-close" aria-label="Close preview">✕</button>
+      <div id="preview-content"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>

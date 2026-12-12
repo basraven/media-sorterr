@@ -1,0 +1,23 @@
+[package]
+name = "media-sorterr"
+description = "Self-contained media sorter and staging GUI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "media-sorterr"
+path = "src/main.rs"
+
+[dependencies]
+media-sorterr-core.workspace = true
+media-sorterr-media.workspace = true
+media-sorterr-server.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,929 @@
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use anyhow::{bail, Context};
+use figment::providers::{Env, Format, Serialized, Toml};
+use figment::Figment;
+use serde::{Deserialize, Serialize};
+
+use crate::pathfmt;
+
+/// Fully-resolved application configuration. Missing TOML keys fall back to the
+/// defaults implemented here; environment variables override the TOML file.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub server: ServerConfig,
+    pub paths: PathsConfig,
+    pub scan: ScanConfig,
+    pub clustering: ClusteringConfig,
+    pub folders: FolderConfig,
+    pub transfer: TransferConfig,
+    pub dedupe: DedupeConfig,
+    pub archive_dedup: ArchiveDedupConfig,
+    pub inference: InferenceConfig,
+    pub geocoding: GeocodingConfig,
+    pub metadata: MetadataConfig,
+    pub notifications: NotificationsConfig,
+    pub auth: AuthConfig,
+    pub logging: LoggingConfig,
+}
+
+impl Config {
+    /// Load compiled defaults, then `<config>` (if any), then `MEDIA_SORTER_*`
+    /// environment variables. `MEDIA_SORTER_CONFIG` selects the file when no
+    /// explicit path is passed. A missing default `./media-sorterr.toml` is fine.
+    pub fn load(explicit_path: Option<&Path>) -> anyhow::Result<Self> {
+        let path = explicit_path
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::var_os("MEDIA_SORTER_CONFIG").map(PathBuf::from))
+            .or_else(|| {
+                let candidate = PathBuf::from("media-sorterr.toml");
+                candidate.is_file().then_some(candidate)
+            });
+
+        let mut figment = Figment::from(Serialized::defaults(Config::default()));
+        if let Some(path) = &path {
+            if !path.is_file() {
+                bail!("config file not found: {}", path.display());
+            }
+            figment = figment.merge(Toml::file(path));
+        }
+        figment = figment.merge(Env::prefixed("MEDIA_SORTER_").split("__"));
+
+        let mut config: Config = figment.extract().with_context(|| match &path {
+            Some(p) => format!("invalid configuration in {}", p.display()),
+            None => "invalid configuration from environment".to_string(),
+        })?;
+        config.normalize();
+        let settings_path = settings_override_path(&config);
+        if settings_path.is_file() {
+            match EditableSettings::load(&settings_path) {
+                Ok(settings) => {
+                    config = settings.apply_to(&config);
+                    config.normalize();
+                    tracing::info!(path = %settings_path.display(), "applied Web GUI settings override");
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        path = %settings_path.display(),
+                        error = %err,
+                        "ignoring unreadable Web GUI settings override"
+                    );
+                }
+            }
+        }
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn normalize(&mut self) {
+        self.scan.include_extensions = self
+            .scan
+            .include_extensions
+            .iter()
+            .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|e| !e.is_empty())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        self.auth.forward_auth.allowed_groups.sort();
+        self.auth.forward_auth.allowed_groups.dedup();
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if self.paths.landing_zone.as_os_str().is_empty() {
+            bail!("paths.landing_zone must be set");
+        }
+        if self.paths.archive_root.as_os_str().is_empty() {
+            bail!("paths.archive_root must be set");
+        }
+        if self.paths.state_dir.as_os_str().is_empty() {
+            bail!("paths.state_dir must be set");
+        }
+        if !self.paths.landing_zone.is_dir() {
+            bail!(
+                "paths.landing_zone does not exist or is not a directory: {}",
+                self.paths.landing_zone.display()
+            );
+        }
+        if self.scan.include_extensions.is_empty() {
+            bail!("scan.include_extensions must not be empty");
+        }
+        if self.clustering.gap_hours <= 0.0 || !self.clustering.gap_hours.is_finite() {
+            bail!("clustering.gap_hours must be a positive finite number");
+        }
+        if !(0.0..=1.0).contains(&self.clustering.low_confidence_threshold) {
+            bail!("clustering.low_confidence_threshold must be between 0 and 1");
+        }
+        if !(0.0..=1.0).contains(&self.clustering.activity_confidence_threshold) {
+            bail!("clustering.activity_confidence_threshold must be between 0 and 1");
+        }
+        if let Some(offset) = self.clustering.default_utc_offset_minutes {
+            if !(-840..=840).contains(&offset) {
+                bail!("clustering.default_utc_offset_minutes must be between -840 and 840");
+            }
+        }
+        if self.dedupe.perceptual_threshold > 64 {
+            bail!("dedupe.perceptual_threshold must be <= 64");
+        }
+        if self.archive_dedup.perceptual_threshold > 64 {
+            bail!("archive_dedup.perceptual_threshold must be <= 64");
+        }
+        if self.folders.sanitize_max_segment_len < 8 {
+            bail!("folders.sanitize_max_segment_len must be >= 8");
+        }
+        pathfmt::validate_template(&self.folders.folder_template)
+            .context("folders.folder_template")?;
+        pathfmt::validate_template(&self.folders.filename_template)
+            .context("folders.filename_template")?;
+
+        let landing = absolute_lexical(&self.paths.landing_zone)?;
+        let archive = absolute_lexical(&self.paths.archive_root)?;
+        let state = absolute_lexical(&self.paths.state_dir)?;
+        if archive == landing || archive.starts_with(&landing) || landing.starts_with(&archive) {
+            bail!(
+                "paths.archive_root must not overlap paths.landing_zone ({} vs {})",
+                archive.display(),
+                landing.display()
+            );
+        }
+        if state.starts_with(&landing) {
+            bail!(
+                "paths.state_dir must not live inside the landing zone (it would be scanned): {}",
+                state.display()
+            );
+        }
+        if state.starts_with(&archive) {
+            tracing::warn!(
+                state_dir = %state.display(),
+                archive_root = %archive.display(),
+                "state_dir is inside archive_root; this is allowed but keep backups separate"
+            );
+        }
+
+        if self.inference.backend == InferenceBackendKind::Remote
+            && self.inference.remote_url.trim().is_empty()
+        {
+            bail!("inference.backend=remote requires inference.remote_url");
+        }
+        if self.geocoding.enabled && self.geocoding.endpoint.trim().is_empty() {
+            bail!("geocoding.enabled=true requires geocoding.endpoint");
+        }
+        if self.notifications.ntfy.enabled && self.notifications.ntfy.topic.trim().is_empty() {
+            bail!("notifications.ntfy.enabled=true requires notifications.ntfy.topic");
+        }
+        if self.archive_dedup.mode == DedupeMode::Off {
+            bail!("archive_dedup.mode must be exact or perceptual (off is not supported for archive scans)");
+        }
+        if self.archive_dedup.max_perceptual_compare == 0 {
+            bail!("archive_dedup.max_perceptual_compare must be > 0");
+        }
+        let quarantine = self.archive_dedup.quarantine_dir.trim();
+        if quarantine.is_empty()
+            || Path::new(quarantine).is_absolute()
+            || quarantine.split(['/', '\\']).any(|p| p == ".." || p == ".")
+            || quarantine.starts_with('/')
+            || quarantine.starts_with('\\')
+        {
+            bail!("archive_dedup.quarantine_dir must be a safe relative path, got {quarantine:?}");
+        }
+        if self.metadata.write_back && !self.metadata.sidecar_xmp {
+            tracing::warn!(
+                "metadata.write_back=true but metadata.sidecar_xmp=false; EXIF rewriting is \
+                 not implemented in this build, so no metadata will be written"
+            );
+        }
+        if self.metadata.write_back && self.metadata.sidecar_xmp {
+            tracing::info!(
+                "metadata write-back enabled: approved executions will write XMP sidecars \
+                 for fields {:?}",
+                self.metadata.write_back_fields
+            );
+        }
+
+        self.auth.validate(&self.server.bind)?;
+        Ok(())
+    }
+
+    /// True if the requested extension is one we are configured to ingest.
+    pub fn accepts_extension(&self, ext: &str) -> bool {
+        self.scan
+            .include_extensions
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(ext))
+    }
+
+    /// Read-only snapshot safe to expose through the API (no secret values).
+    pub fn redacted(&self) -> serde_json::Value {
+        let mut value = serde_json::to_value(self).unwrap_or(serde_json::Value::Null);
+        if let Some(auth) = value.get_mut("auth") {
+            auth["oidc"]["client_secret_env"] = serde_json::json!("<env>");
+            auth["forward_auth"]["shared_secret_env"] = serde_json::json!("<env>");
+        }
+        if let Some(ntfy) = value
+            .get_mut("notifications")
+            .and_then(|n| n.get_mut("ntfy"))
+        {
+            ntfy["token_env"] = serde_json::json!("<env>");
+        }
+        value
+    }
+}
+
+/// Editable subset persisted by the Web GUI at
+/// `<state_dir>/settings.override.toml`. It deliberately excludes server bind,
+/// state_dir, auth, and logging, which are startup/security-managed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditableSettings {
+    pub paths: EditablePaths,
+    pub scan: ScanConfig,
+    pub clustering: ClusteringConfig,
+    pub folders: FolderConfig,
+    pub transfer: TransferConfig,
+    pub dedupe: DedupeConfig,
+    pub archive_dedup: ArchiveDedupConfig,
+    pub inference: InferenceConfig,
+    pub geocoding: GeocodingConfig,
+    pub metadata: MetadataConfig,
+    pub notifications: NotificationsConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditablePaths {
+    pub landing_zone: PathBuf,
+    pub archive_root: PathBuf,
+    pub create_archive_root: bool,
+}
+
+impl Default for EditablePaths {
+    fn default() -> Self {
+        let paths = PathsConfig::default();
+        Self {
+            landing_zone: paths.landing_zone,
+            archive_root: paths.archive_root,
+            create_archive_root: paths.create_archive_root,
+        }
+    }
+}
+
+impl Default for EditableSettings {
+    fn default() -> Self {
+        Self::from_config(&Config::default())
+    }
+}
+
+impl EditableSettings {
+    pub fn from_config(config: &Config) -> Self {
+        Self {
+            paths: EditablePaths {
+                landing_zone: config.paths.landing_zone.clone(),
+                archive_root: config.paths.archive_root.clone(),
+                create_archive_root: config.paths.create_archive_root,
+            },
+            scan: config.scan.clone(),
+            clustering: config.clustering.clone(),
+            folders: config.folders.clone(),
+            transfer: config.transfer.clone(),
+            dedupe: config.dedupe.clone(),
+            archive_dedup: config.archive_dedup.clone(),
+            inference: config.inference.clone(),
+            geocoding: config.geocoding.clone(),
+            metadata: config.metadata.clone(),
+            notifications: config.notifications.clone(),
+        }
+    }
+
+    /// Apply editable sections onto a base config while preserving startup-only
+    /// settings such as state_dir, bind address, auth, and logging.
+    pub fn apply_to(&self, base: &Config) -> Config {
+        let mut config = base.clone();
+        config.paths.landing_zone = self.paths.landing_zone.clone();
+        config.paths.archive_root = self.paths.archive_root.clone();
+        config.paths.create_archive_root = self.paths.create_archive_root;
+        config.scan = self.scan.clone();
+        config.clustering = self.clustering.clone();
+        config.folders = self.folders.clone();
+        config.transfer = self.transfer.clone();
+        config.dedupe = self.dedupe.clone();
+        config.archive_dedup = self.archive_dedup.clone();
+        config.inference = self.inference.clone();
+        config.geocoding = self.geocoding.clone();
+        config.metadata = self.metadata.clone();
+        config.notifications = self.notifications.clone();
+        config
+    }
+
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("read settings {}", path.display()))?;
+        toml::from_str(&text).with_context(|| format!("parse settings {}", path.display()))
+    }
+
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        let text = toml::to_string_pretty(self).context("serialize settings")?;
+        crate::store::atomic_write(path, text.as_bytes())
+            .with_context(|| format!("save settings {}", path.display()))
+    }
+}
+
+fn settings_override_path(config: &Config) -> PathBuf {
+    config.paths.state_dir.join("settings.override.toml")
+}
+
+fn absolute_lexical(path: &Path) -> anyhow::Result<PathBuf> {
+    std::path::absolute(path).with_context(|| format!("resolve {}", path.display()))
+}
+
+// ---------------------------------------------------------------------------
+// Sections
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerConfig {
+    pub bind: String,
+    pub public_url: Option<String>,
+    pub max_body_bytes: usize,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:8787".to_string(),
+            public_url: None,
+            max_body_bytes: 2 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PathsConfig {
+    pub landing_zone: PathBuf,
+    pub archive_root: PathBuf,
+    pub state_dir: PathBuf,
+    pub create_archive_root: bool,
+}
+
+impl Default for PathsConfig {
+    fn default() -> Self {
+        Self {
+            landing_zone: PathBuf::from("./landing"),
+            archive_root: PathBuf::from("./archive"),
+            state_dir: PathBuf::from("./state"),
+            create_archive_root: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScanConfig {
+    pub recursive: bool,
+    pub follow_symlinks: bool,
+    pub ignore_hidden: bool,
+    pub settle_window_secs: u64,
+    pub settle_max_wait_secs: u64,
+    pub max_probe_concurrency: usize,
+    pub include_extensions: Vec<String>,
+}
+
+impl Default for ScanConfig {
+    fn default() -> Self {
+        Self {
+            recursive: true,
+            follow_symlinks: false,
+            ignore_hidden: true,
+            settle_window_secs: 10,
+            settle_max_wait_secs: 30,
+            max_probe_concurrency: 4,
+            include_extensions: [
+                "jpg", "jpeg", "png", "tif", "tiff", "heic", "heif", "webp", "avif", "mp4", "mov",
+                "m4v", "3gp", "mkv", "webm",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClusteringConfig {
+    pub gap_hours: f64,
+    pub spatial_split_km: f64,
+    pub extrapolate_time: bool,
+    pub extrapolate_gps: bool,
+    pub extrapolate_device: bool,
+    pub neighbor_max_gap_minutes: i64,
+    pub low_confidence_threshold: f32,
+    pub activity_confidence_threshold: f32,
+    pub min_cluster_size_for_confidence: usize,
+    /// Optional local offset (minutes east of UTC) used when neither EXIF nor a
+    /// cluster neighbor provides one. Applies to naive photo times and converts
+    /// UTC QuickTime times to local.
+    pub default_utc_offset_minutes: Option<i32>,
+}
+
+impl Default for ClusteringConfig {
+    fn default() -> Self {
+        Self {
+            gap_hours: 6.0,
+            spatial_split_km: 100.0,
+            extrapolate_time: true,
+            extrapolate_gps: true,
+            extrapolate_device: true,
+            neighbor_max_gap_minutes: 240,
+            low_confidence_threshold: 0.62,
+            activity_confidence_threshold: 0.55,
+            min_cluster_size_for_confidence: 3,
+            default_utc_offset_minutes: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FolderConfig {
+    pub folder_template: String,
+    pub filename_template: String,
+    pub sanitize_max_segment_len: usize,
+    pub on_collision: CollisionPolicy,
+    pub collision_suffix: String,
+}
+
+impl Default for FolderConfig {
+    fn default() -> Self {
+        Self {
+            folder_template: "{year}/{month}-{activity}".into(),
+            filename_template: "{original_name}".into(),
+            sanitize_max_segment_len: 120,
+            on_collision: CollisionPolicy::Rename,
+            collision_suffix: "-{n}".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CollisionPolicy {
+    #[default]
+    Rename,
+    Skip,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransferConfig {
+    pub default_mode: crate::types::TransferMode,
+    pub verify_source_unchanged: bool,
+    pub preserve_mtime: bool,
+    pub require_all_items_decided: bool,
+}
+
+impl Default for TransferConfig {
+    fn default() -> Self {
+        Self {
+            default_mode: crate::types::TransferMode::Copy,
+            verify_source_unchanged: true,
+            preserve_mtime: true,
+            require_all_items_decided: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DedupeConfig {
+    pub mode: DedupeMode,
+    pub perceptual_threshold: u32,
+    pub check_archive: bool,
+    pub reimport_already_archived: bool,
+    pub index_archive_on_first_run: bool,
+}
+
+impl Default for DedupeConfig {
+    fn default() -> Self {
+        Self {
+            mode: DedupeMode::Exact,
+            perceptual_threshold: 8,
+            check_archive: true,
+            reimport_already_archived: false,
+            index_archive_on_first_run: true,
+        }
+    }
+}
+
+/// Archive-side advanced dedup. Analysis is always read-only; execution moves
+/// approved duplicates into a reversible quarantine inside the archive.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArchiveDedupConfig {
+    pub mode: DedupeMode,
+    pub keeper: KeeperPolicy,
+    pub perceptual_threshold: u32,
+    /// Safety bound for the O(n^2) perceptual comparison stage.
+    pub max_perceptual_compare: u64,
+    /// Relative to archive_root. Must be a safe relative path.
+    pub quarantine_dir: String,
+    pub ignore_hidden: bool,
+}
+
+impl Default for ArchiveDedupConfig {
+    fn default() -> Self {
+        Self {
+            mode: DedupeMode::Perceptual,
+            keeper: KeeperPolicy::Oldest,
+            perceptual_threshold: 8,
+            max_perceptual_compare: 10_000_000,
+            quarantine_dir: ".media-sorterr/quarantine".into(),
+            ignore_hidden: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KeeperPolicy {
+    /// Keep the file with the oldest modification time (first archived).
+    #[default]
+    Oldest,
+    /// Keep the newest.
+    Newest,
+    /// Keep the largest file (rough quality proxy when resolutions are unknown).
+    Largest,
+    /// Keep the shortest relative path (often the canonical copy).
+    ShortestPath,
+}
+
+impl KeeperPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            KeeperPolicy::Oldest => "oldest",
+            KeeperPolicy::Newest => "newest",
+            KeeperPolicy::Largest => "largest",
+            KeeperPolicy::ShortestPath => "shortest_path",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DedupeMode {
+    Off,
+    #[default]
+    Exact,
+    Perceptual,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InferenceConfig {
+    pub backend: InferenceBackendKind,
+    pub device: InferenceDevice,
+    pub visual_analysis: bool,
+    pub max_image_pixels: u64,
+    pub onnx_model_path: String,
+    pub remote_url: String,
+    pub remote_api_key_env: String,
+    pub remote_timeout_secs: u64,
+}
+
+impl Default for InferenceConfig {
+    fn default() -> Self {
+        Self {
+            backend: InferenceBackendKind::Local,
+            device: InferenceDevice::Auto,
+            visual_analysis: true,
+            max_image_pixels: 80_000_000,
+            onnx_model_path: String::new(),
+            remote_url: String::new(),
+            remote_api_key_env: "MEDIA_SORTER_WORKER_TOKEN".into(),
+            remote_timeout_secs: 60,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceBackendKind {
+    #[default]
+    Local,
+    Remote,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceDevice {
+    #[default]
+    Auto,
+    Cpu,
+    Gpu,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeocodingConfig {
+    pub enabled: bool,
+    pub provider: String,
+    pub endpoint: String,
+    pub user_agent: String,
+    pub cache_ttl_days: u64,
+    pub min_interval_ms: u64,
+}
+
+impl Default for GeocodingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: "nominatim".into(),
+            endpoint: "https://nominatim.openstreetmap.org/reverse".into(),
+            user_agent: "media-sorterr/0.1 (self-hosted media organizer)".into(),
+            cache_ttl_days: 365,
+            min_interval_ms: 1100,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MetadataConfig {
+    pub write_back: bool,
+    pub write_back_fields: Vec<String>,
+    pub sidecar_xmp: bool,
+}
+
+impl Default for MetadataConfig {
+    fn default() -> Self {
+        Self {
+            write_back: false,
+            write_back_fields: vec!["gps".into(), "capture_time".into()],
+            sidecar_xmp: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct NotificationsConfig {
+    pub ntfy: NtfyConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NtfyConfig {
+    pub enabled: bool,
+    pub server: String,
+    pub topic: String,
+    pub priority: String,
+    pub token_env: String,
+    pub notify_on_job_complete: bool,
+    pub notify_on_approval_required: bool,
+    pub notify_on_failure: bool,
+}
+
+impl Default for NtfyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server: "https://ntfy.sh".into(),
+            topic: String::new(),
+            priority: "default".into(),
+            token_env: "NTFY_TOKEN".into(),
+            notify_on_job_complete: true,
+            notify_on_approval_required: true,
+            notify_on_failure: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuthConfig {
+    pub mode: AuthMode,
+    pub dev_bypass_confirm: bool,
+    pub forward_auth: ForwardAuthConfig,
+    pub oidc: OidcConfig,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            mode: AuthMode::Dev,
+            dev_bypass_confirm: false,
+            forward_auth: ForwardAuthConfig::default(),
+            oidc: OidcConfig::default(),
+        }
+    }
+}
+
+impl AuthConfig {
+    fn validate(&self, bind: &str) -> anyhow::Result<()> {
+        match self.mode {
+            AuthMode::Dev => {
+                if !is_loopback_bind(bind) && !self.dev_bypass_confirm {
+                    bail!(
+                        "auth.mode=dev on non-loopback bind {bind:?} is refused; set \
+                         auth.dev_bypass_confirm=true only if you understand the exposure, \
+                         or use auth.mode=forward_auth"
+                    );
+                }
+            }
+            AuthMode::ForwardAuth => {
+                if self.forward_auth.user_header.trim().is_empty() {
+                    bail!("auth.forward_auth.user_header must be set");
+                }
+                if !self.forward_auth.shared_secret_header.trim().is_empty() {
+                    let env_name = self.forward_auth.shared_secret_env.trim();
+                    if env_name.is_empty() {
+                        bail!("auth.forward_auth.shared_secret_env must be set");
+                    }
+                    if std::env::var(env_name).unwrap_or_default().is_empty() {
+                        bail!(
+                            "auth.mode=forward_auth requires environment variable {env_name} \
+                             (reverse-proxy shared secret), or clear shared_secret_header to \
+                             rely on trusted_proxies only"
+                        );
+                    }
+                    if self.forward_auth.trusted_proxies.is_empty() {
+                        tracing::warn!(
+                            "forward-auth shared secret is configured but trusted_proxies is \
+                             empty; every peer that can reach the bind address is trusted"
+                        );
+                    }
+                } else if self.forward_auth.trusted_proxies.is_empty() {
+                    bail!(
+                        "auth.mode=forward_auth requires either trusted_proxies or a shared \
+                         secret header/env; refusing an unauthenticated forward-auth setup"
+                    );
+                }
+            }
+            AuthMode::Oidc => {
+                bail!(
+                    "auth.mode=oidc is reserved for the native Authentik OIDC flow and is not \
+                     implemented in this build; use auth.mode=forward_auth behind Authentik \
+                     (see beads media-sorterr-4wt)"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_loopback_bind(bind: &str) -> bool {
+    if let Ok(addr) = SocketAddr::from_str(bind) {
+        return addr.ip().is_loopback();
+    }
+    let host = bind
+        .rsplit_once(':')
+        .map(|(host, _)| host)
+        .unwrap_or(bind)
+        .trim_matches(['[', ']']);
+    host.eq_ignore_ascii_case("localhost") || host == "::1" || host.starts_with("127.")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMode {
+    #[default]
+    Dev,
+    ForwardAuth,
+    Oidc,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ForwardAuthConfig {
+    pub user_header: String,
+    pub groups_header: String,
+    pub shared_secret_header: String,
+    pub shared_secret_env: String,
+    pub trusted_proxies: Vec<String>,
+    pub allowed_groups: Vec<String>,
+}
+
+impl Default for ForwardAuthConfig {
+    fn default() -> Self {
+        Self {
+            user_header: "X-Authentik-Username".into(),
+            groups_header: "X-Authentik-Groups".into(),
+            shared_secret_header: "X-Media-Sorterr-Auth".into(),
+            shared_secret_env: "MEDIA_SORTER_FORWARD_AUTH_SECRET".into(),
+            trusted_proxies: Vec::new(),
+            allowed_groups: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OidcConfig {
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret_env: String,
+    pub redirect_url: String,
+    pub scopes: Vec<String>,
+    pub allowed_groups: Vec<String>,
+}
+
+impl Default for OidcConfig {
+    fn default() -> Self {
+        Self {
+            issuer: String::new(),
+            client_id: String::new(),
+            client_secret_env: "MEDIA_SORTER_OIDC_CLIENT_SECRET".into(),
+            redirect_url: String::new(),
+            scopes: vec!["openid".into(), "profile".into(), "email".into()],
+            allowed_groups: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoggingConfig {
+    pub level: String,
+    pub json: bool,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            level: "info".into(),
+            json: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_detection_is_conservative() {
+        assert!(is_loopback_bind("127.0.0.1:8787"));
+        assert!(is_loopback_bind("[::1]:8787"));
+        assert!(is_loopback_bind("localhost:8787"));
+        assert!(!is_loopback_bind("0.0.0.0:8787"));
+        assert!(!is_loopback_bind("192.168.1.10:8787"));
+    }
+
+    #[test]
+    fn dev_auth_refuses_public_bind_without_confirmation() {
+        let auth = AuthConfig {
+            mode: AuthMode::Dev,
+            dev_bypass_confirm: false,
+            ..Default::default()
+        };
+        assert!(auth.validate("0.0.0.0:8787").is_err());
+        let confirmed = AuthConfig {
+            dev_bypass_confirm: true,
+            ..auth
+        };
+        assert!(confirmed.validate("0.0.0.0:8787").is_ok());
+    }
+
+    #[test]
+    fn editable_settings_roundtrip_and_apply() {
+        let mut config = Config::default();
+        config.paths.landing_zone = PathBuf::from("/tmp/landing-settings-test");
+        config.paths.archive_root = PathBuf::from("/tmp/archive-settings-test");
+        config.scan.settle_window_secs = 42;
+        config.folders.folder_template = "{year}/{activity}".into();
+        config.transfer.default_mode = crate::types::TransferMode::Move;
+        config.notifications.ntfy.enabled = true;
+        config.notifications.ntfy.topic = "media".into();
+        let settings = EditableSettings::from_config(&config);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.override.toml");
+        settings.save(&path).unwrap();
+        let loaded = EditableSettings::load(&path).unwrap();
+        let applied = loaded.apply_to(&Config::default());
+        assert_eq!(applied.scan.settle_window_secs, 42);
+        assert_eq!(applied.folders.folder_template, "{year}/{activity}");
+        assert_eq!(
+            applied.transfer.default_mode,
+            crate::types::TransferMode::Move
+        );
+        assert!(applied.notifications.ntfy.enabled);
+        assert_eq!(applied.notifications.ntfy.topic, "media");
+        assert_eq!(
+            applied.paths.landing_zone,
+            PathBuf::from("/tmp/landing-settings-test")
+        );
+    }
+
+    #[test]
+    fn extension_normalization() {
+        let mut cfg = Config::default();
+        cfg.scan.include_extensions = vec![".JPG".into(), " PNG ".into(), "".into()];
+        cfg.normalize();
+        assert_eq!(cfg.scan.include_extensions, vec!["jpg", "png"]);
+    }
+}

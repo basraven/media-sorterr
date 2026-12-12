@@ -1,0 +1,55 @@
+# Configuration for exercising the bundled ./test-content fixtures.
+# Copy mode + a zero settling window so repeated local runs are fast.
+
+[server]
+bind = "127.0.0.1:8787"
+public_url = "http://localhost:8787"
+
+[paths]
+landing_zone = "./test-content"
+archive_root = "./.local/archive"
+state_dir = "./.local/state"
+
+[scan]
+settle_window_secs = 0
+settle_max_wait_secs = 0
+max_probe_concurrency = 8
+
+[clustering]
+gap_hours = 6.0
+
+[folders]
+folder_template = "{year}/{month}-{activity}"
+filename_template = "{original_name}"
+
+[transfer]
+default_mode = "copy"
+verify_source_unchanged = true
+
+[dedupe]
+mode = "exact"
+check_archive = true
+index_archive_on_first_run = true
+
+[archive_dedup]
+mode = "perceptual"
+keeper = "oldest"
+perceptual_threshold = 8
+quarantine_dir = ".media-sorterr/quarantine"
+
+[inference]
+backend = "local"
+device = "cpu"
+# Enable for visual scene labels/perceptual hashes; this 2.5 GB fixture is slow to
+# decode in a debug build. Use release (or set true) when you want visual labels.
+visual_analysis = false
+
+[geocoding]
+enabled = true
+
+[auth]
+mode = "dev"
+dev_bypass_confirm = true
+
+[notifications.ntfy]
+enabled = false

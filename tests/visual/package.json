@@ -1,0 +1,11 @@
+{
+  "name": "media-sorterr-visual-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node check.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.0"
+  }
+}
