@@ -2,6 +2,90 @@
 
 This project uses **bd** (beads) for issue tracking. Run `bd prime` for full workflow context.
 
+## GitHub automation (read before touching CI, releases, or versions)
+
+Repository: `github.com/basraven/media-sorterr` — **private**, **SHA-1**.
+Do not convert it to SHA-256: release-plz uses libgit2, which cannot open SHA-256
+repositories, and `actions/checkout` support is still uneven. Do not change
+repository visibility without an explicit user request.
+
+Automation lives in `.github/workflows/`:
+
+| Workflow | Responsibility |
+| --- | --- |
+| `ci.yml` | fmt, clippy, tests, UI syntax, builds on Ubuntu/macOS/Windows |
+| `release-plz-pr.yml` | opens/updates the release PR, gated on release-worthy commits |
+| `release-plz-release.yml` | tags and publishes a GitHub release when a release PR merges |
+| `release-artifacts.yml` | builds Linux x86_64/arm64 musl, macOS Intel/ARM, Windows x64, checksums, GHCR image |
+| `auto-merge.yml` | merges release PRs and Dependabot PRs after successful CI |
+
+### Non-negotiable release rules
+
+- **Never bump versions or edit releases by hand.** release-plz owns the workspace
+  version, `Cargo.lock`, root `CHANGELOG.md`, `vX.Y.Z` tags, and GitHub releases.
+- **Never delete, retag, or force-push release tags.** Releases are immutable.
+- **Never merge a release PR with `GITHUB_TOKEN`.** Events from it do not trigger
+  follow-up workflows. `auto-merge.yml` uses `RELEASE_PLZ_TOKEN` for this reason.
+- **Do not merge with `--admin`** and do not bypass the CI gate.
+- **Only `feat`, `fix`, `perf`, `refactor`, or a `BREAKING CHANGE` opens a release
+  PR.** The gate lives in `release-plz-pr.yml` and mirrors
+  `release-plz.toml` → `release_commits`. Keep both in sync when changing the
+  policy.
+- A release PR merge must not open the next release PR; the job-level `if`
+  excludes `release-plz-` merge commits and `chore: release ...` commits. Do not
+  remove that guard, or releases loop forever.
+
+### Required secret and permissions
+
+`RELEASE_PLZ_TOKEN` is a fine-grained PAT for this repository with:
+
+- **Contents: Read and write**
+- **Pull requests: Read and write**
+- **Workflows: Read and write** — required because release-plz tags the release
+  PR commit, not `main` HEAD. Without it GitHub returns
+  `403 Resource not accessible by personal access token` on `POST /git/refs`.
+
+The token must never be printed, committed, or placed in logs. Repository Actions
+settings: default workflow permissions = read, "Allow GitHub Actions to create and
+approve pull requests" = enabled. Without the secret, release PRs run with
+`GITHUB_TOKEN`: CI needs manual approval and artifacts require `workflow_dispatch`.
+
+### Merge behavior
+
+`auto-merge.yml` runs on `workflow_run` after a successful `ci` run and merges only:
+
+- `release-plz-*` branches with the `release` label, using a **merge commit**;
+- `dependabot/*` branches authored by `app/dependabot`, using **squash**.
+
+It verifies CI ran for the PR's current head, serializes merges (`concurrency:
+auto-merge`), and retries when the base branch moves. CI failures leave the PR open.
+
+### When changing automation
+
+1. Validate YAML before pushing, for example:
+   `python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml'))"`.
+2. Keep `.github/workflows/`, `release-plz.toml`, `docs/RELEASING.md`,
+   `docs/CONFIGURATION.md`, and this section consistent.
+3. After pushing, inspect with `gh run list`, `gh pr list`, and
+   `gh release view <tag> --json assets`.
+4. Release assets expected per tag:
+   `media-sorterr-<version>-{x86_64,aarch64}-unknown-linux-musl.tar.gz`,
+   `media-sorterr-<version>-{x86_64,aarch64}-apple-darwin.tar.gz`,
+   `media-sorterr-<version>-x86_64-pc-windows-msvc.zip`, `SHA256SUMS`.
+5. If a release job fails on `POST /git/refs`, verify the Workflows permission on
+   the PAT. If auto-merge fails with "Base branch was modified", the retry logic
+   should handle it; do not switch to `GITHUB_TOKEN`.
+
+Useful commands:
+
+```bash
+gh secret list --repo basraven/media-sorterr
+gh run list --workflow=release-plz-pr.yml --limit 5
+gh run list --workflow=release-artifacts.yml --limit 5
+gh release view <tag> --json assets
+gh pr view <n> --json state,mergeable,statusCheckRollup
+```
+
 > **Architecture in one line:** Issues live in a local Dolt database
 > (`.beads/dolt/`); cross-machine sync uses `bd dolt push/pull` (a
 > git-compatible protocol), stored under `refs/dolt/data` on your git

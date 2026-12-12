@@ -28,10 +28,29 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: release-plz/action@v0.5
+      - name: Check for release-worthy commits
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          latest=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          if [ -n "$latest" ]; then
+            range="$latest..HEAD"
+          else
+            range="HEAD"
+          fi
+          echo "Checking commits in $range"
+          if git log "$range" --pretty=%B             | grep -Eq '^(feat|fix|perf|refactor)(\([^)]*\))?!?:|BREAKING[ -]CHANGE'; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "No release-worthy commits since ${latest:-the beginning}; skipping the release PR."
+          fi
+      - if: steps.gate.outputs.release == 'true'
+        uses: release-plz/action@v0.5
         with:
           command: release-pr
         env:
-          # A PAT is recommended so tags created later can trigger other
-          # workflows. Falls back to the default token for PR creation.
+          # A PAT is required so CI runs on the bot-created PR and tags created
+          # later trigger the artifact workflow.
           GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN || secrets.GITHUB_TOKEN }}

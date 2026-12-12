@@ -46,10 +46,17 @@ release-plz reads [Conventional Commits](https://www.conventionalcommits.org):
 | `fix: ...` | patch |
 | `feat: ...` | minor |
 | `feat!: ...` or `BREAKING CHANGE:` | major |
-| `docs:`, `test:`, `chore:`, `ci:`, `refactor:` | no release note (still merged) |
+| `docs:`, `test:`, `chore:`, `ci:`, `build(deps):` | no release PR (still merged) |
+| `refactor: ...` | patch |
 
 The workspace keeps one shared version; the CLI package owns the `vX.Y.Z` tag
 while internal crates share the same version without separate releases.
+
+`release-plz-pr.yml` also gates on the same rule before it runs release-plz:
+only a commit matching `^(feat|fix|perf|refactor)(\([^)]*\))?!?:` or containing
+`BREAKING CHANGE` can open or update a release PR. This keeps documentation, CI,
+dependency, and chore pushes from producing patch releases. The regex is mirrored
+in `release-plz.toml` (`release_commits`); update both together.
 
 ## One-time repository setup
 
@@ -66,8 +73,14 @@ while internal crates share the same version without separate releases.
    Repository access: this repository. Permissions:
    - Contents: read and write
    - Pull requests: read and write
+   - Workflows: read and write
 
    Save it as the repository secret `RELEASE_PLZ_TOKEN`.
+
+   `Workflows: read and write` is required because release-plz tags the release
+   PR commit, which is not the current `main` HEAD. A fine-grained PAT with only
+   `Contents: write` can tag the head commit, but non-head tags fail with
+   `403 Resource not accessible by personal access token` on `POST /git/refs`.
 
    Why a PAT? Events created with the default `GITHUB_TOKEN` do not trigger other
    workflows. With the PAT, CI runs on the release PR automatically and the tag
@@ -92,8 +105,10 @@ while internal crates share the same version without separate releases.
 It only runs when `RELEASE_PLZ_TOKEN` is configured, because merges performed
 with the default `GITHUB_TOKEN` would not trigger the release workflow. It also
 checks that CI ran for the PR's current head commit, so force-pushed or updated
-PRs wait for their own green run. Major dependency updates are not special-cased:
-they merge only if the full CI matrix passes.
+PRs wait for their own green run. Merges are serialized (`concurrency:
+auto-merge`) and retried briefly when another merge moved the base branch.
+Major dependency updates are not special-cased: they merge only if the full CI
+matrix passes.
 
 ## First release
 

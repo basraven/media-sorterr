@@ -1,77 +1,87 @@
 # Project Instructions for AI Agents
 
-This file provides instructions and context for AI coding agents working on this project.
+This file is the entry point for Claude-based agents. The canonical, always-on
+agent instructions live in [`AGENTS.md`](AGENTS.md); read it before changing CI,
+releases, versions, or repository settings.
 
-<!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:cdcea925 -->
-## Beads Issue Tracker
-
-This project uses **bd (beads)** for issue tracking. Run `bd prime` to see full workflow context and commands.
-
-### Quick Reference
+## Build and test
 
 ```bash
-bd ready              # Find available work
-bd show <id>          # View issue details
-bd update <id> --claim  # Claim work
-bd close <id>         # Complete work
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+node --check ui/assets/app.js
 ```
 
-### Rules
-
-- Use `bd` for ALL task tracking — do NOT use TodoWrite, TaskCreate, or markdown TODO lists
-- Run `bd prime` for detailed command reference and session close protocol
-- Use `bd remember` for durable project facts — not per-tool memory files, which fragment across accounts; keep per-operator preferences in your harness's own memory
-
-**Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md for details and anti-patterns.
-
-## Agent Context Profiles
-
-The managed Beads block is task-tracking guidance, not permission to override repository, user, or orchestrator instructions.
-
-- **Conservative (default)**: Use `bd` for task tracking. Do not run git commits, git pushes, or Dolt remote sync unless explicitly asked. At handoff, report changed files, validation, and suggested next commands.
-- **Minimal**: Keep tool instruction files as pointers to `bd prime`; use the same conservative git policy unless active instructions say otherwise.
-- **Team-maintainer**: Only when the repository explicitly opts in, agents may close beads, run quality gates, commit, and push as part of session close. A current "do not commit" or "do not push" instruction still wins.
-
-## Session Completion
-
-This protocol applies when ending a Beads implementation workflow. It is subordinate to explicit user, repository, and orchestrator instructions.
-
-1. **File issues for remaining work** - Create beads for anything that needs follow-up
-2. **Run quality gates** (if code changed) - Tests, linters, builds
-3. **Update issue status** - Close finished work, update in-progress items
-4. **Handle git/sync by active profile**:
-   ```bash
-   # Conservative/minimal/default: report status and proposed commands; wait for approval.
-   git status
-
-   # Team-maintainer opt-in only, unless current instructions forbid it:
-   git pull --rebase
-   git push
-   git status
-   ```
-5. **Hand off** - Summarize changes, validation, issue status, and any blocked sync/commit/push step
-
-**Critical rules:**
-- Explicit user or orchestrator instructions override this Beads block.
-- Do not commit or push without clear authority from the active profile or the current user request.
-- If a required sync or push is blocked, stop and report the exact command and error.
-<!-- END BEADS INTEGRATION -->
-
-
-## Build & Test
-
-_Add your build and test commands here_
+Playwright UI/visual checks (server must be running with at least one plan):
 
 ```bash
-# Example:
-# npm install
-# npm test
+cd tests/visual
+npm ci
+MEDIA_SORTER_URL=http://127.0.0.1:8888 \
+CHROMIUM_EXECUTABLE=/usr/bin/chromium \
+npm test
 ```
 
-## Architecture Overview
+Use `cargo run -q -- --config config/test-content.toml serve` for the fixture
+dataset (`.local/`, `test-content/`, `target/` are gitignored).
 
-_Add a brief overview of your project architecture_
+## Architecture
 
-## Conventions & Patterns
+- `crates/core` — config, scanner, clustering, planner, executor, rollback.
+- `crates/media` — metadata probes, inference, geocoding, filename heuristics.
+- `crates/server` — axum API/auth/jobs/ntfy, embedded console assets.
+- `crates/cli` — `serve`, `scan`, `scan-archive`, `approve`, `execute`,
+  `rollback`, `config`.
+- `ui/` — dependency-free HTML/CSS/JS embedded in the binary; no build step.
+- State: plans and ledgers are JSON under `state_dir`; there is no database.
+- Safety invariants: analysis is read-only, execution requires an approved plan,
+  sources are re-hashed before transfer, archives are quarantined not deleted.
 
-_Add your project-specific conventions here_
+## Conventions
+
+- Rust 2021, MSRV 1.85. Keep clippy clean.
+- Use `bd` (beads) for task tracking; do not use markdown TODO lists.
+- Conventional Commits: `feat`, `fix`, `perf`, `refactor` produce releases;
+  `docs`, `ci`, `test`, `chore`, `build(deps)` do not.
+- Do not commit secrets, real photo paths, `.local/` state, or generated plans.
+
+## GitHub automation (must preserve)
+
+Repository: `github.com/basraven/media-sorterr` — **private**, **SHA-1**. Do not
+convert it to SHA-256 (release-plz/libgit2 cannot read SHA-256 repos) and do not
+change visibility without an explicit user request.
+
+- `release-plz` owns version bumps, `CHANGELOG.md`, `vX.Y.Z` tags, and GitHub
+  releases. **Never edit versions, changelogs, tags, or releases by hand.**
+- `.github/workflows/ci.yml` runs fmt/clippy/tests/UI syntax and builds on
+  Ubuntu, macOS, and Windows.
+- `release-plz-pr.yml` opens the release PR only when a release-worthy commit is
+  present; it must also skip `release-plz-` merge commits and `chore: release ...`
+  commits, or releases loop forever.
+- `release-plz-release.yml` creates the tag/release after a release PR merges and
+  dispatches `release-artifacts.yml` when no PAT is configured.
+- `release-artifacts.yml` builds Linux x86_64/arm64 (musl), macOS Intel/ARM, and
+  Windows x64 archives, `SHA256SUMS`, and the GHCR multi-arch image.
+- `auto-merge.yml` merges release PRs (merge commit) and Dependabot PRs (squash)
+  after a successful CI run for the PR's current head. It serializes merges and
+  retries when the base branch moves. It must use `RELEASE_PLZ_TOKEN`, because
+  merges made with `GITHUB_TOKEN` do not trigger follow-up workflows.
+
+Required repository secret `RELEASE_PLZ_TOKEN` (fine-grained PAT):
+
+- Contents: read and write
+- Pull requests: read and write
+- Workflows: read and write — required to tag a non-HEAD release commit; without
+  it GitHub returns `403 Resource not accessible by personal access token` on
+  `POST /git/refs`.
+
+Never print, commit, or log the token. Repository Actions settings: default
+workflow permissions = read; "Allow GitHub Actions to create and approve pull
+requests" = enabled.
+
+When changing automation, keep `.github/workflows/`, `release-plz.toml`,
+`docs/RELEASING.md`, `AGENTS.md`, and this file consistent. Validate workflow YAML
+before pushing and verify with `gh run list`, `gh pr list`, and
+`gh release view <tag> --json assets`. Full details and recovery steps:
+[`AGENTS.md`](AGENTS.md) and [`docs/RELEASING.md`](docs/RELEASING.md).
