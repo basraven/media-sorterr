@@ -1,0 +1,23 @@
+---
+alwaysApply: true
+---
+
+# GitHub automation rules
+
+The canonical details are in `AGENTS.md` and `docs/RELEASING.md`. Read them before
+changing CI, releases, versions, or repository settings.
+
+- Repository is private and SHA-1. Do not convert it to SHA-256 (release-plz uses
+  libgit2 and cannot open SHA-256 repos). Do not change visibility without an
+  explicit user request.
+- release-plz owns versions, `CHANGELOG.md`, `vX.Y.Z` tags, and releases. Never
+  bump versions, edit releases, delete tags, or force-push tags by hand.
+- Only `feat`, `fix`, `perf`, `refactor`, or `BREAKING CHANGE` commits open a
+  release PR (`release-plz-pr.yml` gate + `release-plz.toml` `release_commits`).
+  Keep both in sync.
+- Never merge a release PR with `GITHUB_TOKEN`; `auto-merge.yml` uses
+  `RELEASE_PLZ_TOKEN` so follow-up workflows fire.
+- `RELEASE_PLZ_TOKEN` needs Contents RW, Pull requests RW, and **Workflows RW**
+  (required to tag non-HEAD release commits).
+- Verify workflow changes with `gh run list`, `gh pr list`, and
+  `gh release view <tag> --json assets`.
