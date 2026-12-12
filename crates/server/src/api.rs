@@ -11,7 +11,7 @@ use media_sorterr_core::types::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 
 use crate::auth::AuthUser;
 use crate::jobs::JobRecord;
@@ -119,7 +119,8 @@ pub async fn put_settings(
 ) -> ApiResult<Json<serde_json::Value>> {
     let _guard = state.plan_lock.lock().await;
     let current = state.config().as_ref().clone();
-    let next = settings.apply_to(&current);
+    let mut next = settings.apply_to(&current);
+    next.normalize();
     next.validate()
         .map_err(|err| ApiError::bad_request(format!("invalid settings: {err:#}")))?;
     let next_engine = media_sorterr_media::build_engine(next.clone())
@@ -127,7 +128,7 @@ pub async fn put_settings(
     let next_ntfy = crate::ntfy::NtfyClient::new(&next.notifications.ntfy)
         .map_err(|err| ApiError::bad_request(format!("notification settings: {err:#}")))?;
     let settings_path = next.paths.state_dir.join("settings.override.toml");
-    settings
+    media_sorterr_core::config::EditableSettings::from_config(&next)
         .save(&settings_path)
         .map_err(|err| ApiError::internal(format!("save settings: {err:#}")))?;
     next_engine.state.append_event(
@@ -156,6 +157,20 @@ pub async fn whoami(Extension(user): Extension<AuthUser>) -> Json<serde_json::Va
 // Analysis / jobs
 // ---------------------------------------------------------------------------
 
+pub async fn cancel_job(
+    State(state): State<Arc<AppState>>,
+    AxumPath(job_id): AxumPath<String>,
+) -> ApiResult<Json<JobRecord>> {
+    if state.jobs.get(&job_id).is_none() {
+        return Err(ApiError::not_found(format!("job {job_id} not found")));
+    }
+    state
+        .jobs
+        .cancel_request(&job_id)
+        .map(Json)
+        .ok_or_else(|| ApiError::conflict("job already finished; nothing left to cancel"))
+}
+
 pub async fn analyze_landing(State(state): State<Arc<AppState>>) -> Json<JobRecord> {
     Json(start_analysis(state, PlanKind::Landing))
 }
@@ -171,6 +186,7 @@ fn start_analysis(state: Arc<AppState>, kind: PlanKind) -> JobRecord {
     };
     let job = state.jobs.create(kind_name, None);
     let job_id = job.id.clone();
+    let cancel = state.jobs.token(&job_id).unwrap_or_default();
     let state_task = state.clone();
     tokio::spawn(async move {
         state_task.jobs.running(&job_id);
@@ -180,16 +196,18 @@ fn start_analysis(state: Arc<AppState>, kind: PlanKind) -> JobRecord {
         let result = match kind {
             PlanKind::Landing => {
                 engine
-                    .analyze(move |progress: AnalysisProgress| {
-                        jobs.progress_analysis(&id, progress)
-                    })
+                    .analyze_with_cancel(
+                        move |progress: AnalysisProgress| jobs.progress_analysis(&id, progress),
+                        cancel.clone(),
+                    )
                     .await
             }
             PlanKind::ArchiveDedup => {
                 engine
-                    .analyze_archive(move |progress: AnalysisProgress| {
-                        jobs.progress_analysis(&id, progress)
-                    })
+                    .analyze_archive_with_cancel(
+                        move |progress: AnalysisProgress| jobs.progress_analysis(&id, progress),
+                        cancel.clone(),
+                    )
                     .await
             }
         };
@@ -238,6 +256,11 @@ fn start_analysis(state: Arc<AppState>, kind: PlanKind) -> JobRecord {
                 }
             }
             Err(err) => {
+                if cancel.is_cancelled() {
+                    info!(job = %job_id, "analysis cancelled by user");
+                    state_task.jobs.cancelled(&job_id, "analysis cancelled");
+                    return;
+                }
                 error!(job = %job_id, error = %format!("{err:#}"), "analysis failed");
                 state_task.jobs.fail(&job_id, format!("{err:#}"));
                 if state_task.config().notifications.ntfy.notify_on_failure {
@@ -462,6 +485,7 @@ pub async fn execute_plan(
     }
     let job = state.jobs.create("execute", Some(&batch_id));
     let job_id = job.id.clone();
+    let cancel = state.jobs.token(&job_id).unwrap_or_default();
     let state_task = state;
     let batch = batch_id.clone();
     let mode = body.mode;
@@ -472,9 +496,13 @@ pub async fn execute_plan(
         let id = job_id.clone();
         let engine = state_task.engine();
         let result = engine
-            .execute(&batch, mode, dry_run, move |progress: ExecutionProgress| {
-                jobs.progress_execution(&id, progress)
-            })
+            .execute_with_cancel(
+                &batch,
+                mode,
+                dry_run,
+                move |progress: ExecutionProgress| jobs.progress_execution(&id, progress),
+                cancel.clone(),
+            )
             .await;
         match result {
             Ok(ledger) => {
@@ -512,6 +540,11 @@ pub async fn execute_plan(
                 }
             }
             Err(err) => {
+                if cancel.is_cancelled() {
+                    info!(job = %job_id, "execution cancelled by user");
+                    state_task.jobs.cancelled(&job_id, format!("{err:#}"));
+                    return;
+                }
                 error!(job = %job_id, error = %format!("{err:#}"), "execution failed");
                 state_task.jobs.fail(&job_id, format!("{err:#}"));
                 if state_task.config().notifications.ntfy.notify_on_failure {
@@ -560,6 +593,7 @@ pub async fn rollback_batch(
         .map_err(|err| ApiError::not_found(format!("ledger {batch_id} not found: {err:#}")))?;
     let job = state.jobs.create("rollback", Some(&batch_id));
     let job_id = job.id.clone();
+    let cancel = state.jobs.token(&job_id).unwrap_or_default();
     let state_task = state;
     let batch = batch_id.clone();
     tokio::spawn(async move {
@@ -568,9 +602,11 @@ pub async fn rollback_batch(
         let id = job_id.clone();
         let engine = state_task.engine();
         let result = engine
-            .rollback(&batch, move |progress: ExecutionProgress| {
-                jobs.progress_execution(&id, progress)
-            })
+            .rollback_with_cancel(
+                &batch,
+                move |progress: ExecutionProgress| jobs.progress_execution(&id, progress),
+                cancel.clone(),
+            )
             .await;
         match result {
             Ok(ledger) => {
@@ -592,6 +628,11 @@ pub async fn rollback_batch(
                 }
             }
             Err(err) => {
+                if cancel.is_cancelled() {
+                    info!(job = %job_id, "rollback cancelled by user");
+                    state_task.jobs.cancelled(&job_id, format!("{err:#}"));
+                    return;
+                }
                 error!(job = %job_id, error = %format!("{err:#}"), "rollback failed");
                 state_task.jobs.fail(&job_id, format!("{err:#}"));
                 if state_task.config().notifications.ntfy.notify_on_failure {

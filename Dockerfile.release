@@ -1,0 +1,20 @@
+# Release image: ships prebuilt static musl binaries from the release workflow.
+# The source-build image is Dockerfile; this one keeps multi-arch builds fast.
+FROM alpine:3.20
+
+RUN apk add --no-cache ca-certificates tzdata
+
+ARG TARGETARCH
+COPY dist/${TARGETARCH}/media-sorterr /usr/local/bin/media-sorterr
+RUN chmod +x /usr/local/bin/media-sorterr \
+    && addgroup -S media \
+    && adduser -S -G media media \
+    && mkdir -p /state /incoming /archive \
+    && chown -R media:media /state /incoming /archive
+
+USER media
+EXPOSE 8787
+VOLUME ["/state", "/incoming", "/archive"]
+HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://127.0.0.1:8787/api/health >/dev/null || exit 1
+ENTRYPOINT ["media-sorterr"]
+CMD ["serve"]

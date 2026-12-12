@@ -4,6 +4,8 @@ use std::io::{self};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+
+use crate::cancel::CancelToken;
 use chrono::Utc;
 use uuid::Uuid;
 
@@ -73,7 +75,31 @@ impl Engine {
     where
         F: Fn(ExecutionProgress) + Send + Sync,
     {
+        self.execute_with_cancel(
+            batch_id,
+            mode_override,
+            dry_run,
+            progress,
+            CancelToken::new(),
+        )
+        .await
+    }
+
+    /// Cancellable variant of [`Engine::execute`] used by the web console.
+    pub async fn execute_with_cancel<F>(
+        &self,
+        batch_id: &str,
+        mode_override: Option<TransferMode>,
+        dry_run: bool,
+        progress: F,
+        cancel: CancelToken,
+    ) -> Result<Ledger>
+    where
+        F: Fn(ExecutionProgress) + Send + Sync,
+    {
+        crate::cancel::check(&cancel)?;
         let _guard = self.mutation_lock.lock().await;
+        crate::cancel::check(&cancel)?;
         let mut plan = self.state.load_plan(batch_id)?;
         if !plan.status.can_execute() {
             bail!(
@@ -182,7 +208,13 @@ impl Engine {
         self.state.save_ledger(&ledger)?;
         let mut archive_index = self.state.load_archive_index()?;
 
+        let mut processed = 0usize;
+        let mut cancelled = false;
         for (pos, job) in jobs.iter().enumerate() {
+            if cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
             progress(ExecutionProgress {
                 done: pos,
                 total,
@@ -277,6 +309,7 @@ impl Engine {
                 entry.started_at = Some(outcome.started_at);
                 entry.finished_at = Some(outcome.finished_at);
             }
+            processed = pos + 1;
             self.state.save_ledger(&ledger)?;
             self.state.save_archive_index(&archive_index)?;
             if let Some(err) = &outcome.error {
@@ -285,6 +318,11 @@ impl Engine {
         }
 
         ledger.recompute_status();
+        if cancelled && ledger.status == LedgerStatus::Executing {
+            // Cancellation before the first transfer leaves every item pending;
+            // mark the ledger terminal so it does not look like it is still running.
+            ledger.status = LedgerStatus::Failed;
+        }
         self.state.save_ledger(&ledger)?;
         plan.status = match ledger.status {
             LedgerStatus::Completed => PlanStatus::Completed,
@@ -301,9 +339,31 @@ impl Engine {
                 "status": ledger.status,
                 "mode": ledger.mode,
                 "items": ledger.items.len(),
+                "processed": processed,
+                "cancelled": cancelled,
                 "failures": ledger.items.iter().filter(|i| i.status == LedgerItemStatus::Failed).count(),
             }),
         )?;
+        if cancelled {
+            self.state.append_event(
+                "batch_cancelled",
+                Some(batch_id),
+                serde_json::json!({"processed": processed, "total": total}),
+            )?;
+            progress(ExecutionProgress {
+                done: processed,
+                total,
+                message: format!(
+                    "execution cancelled after {processed}/{total} items; partial ledger saved"
+                ),
+                current_source: None,
+                current_destination: None,
+            });
+            bail!(
+                "cancelled by user after {processed} of {total} items; the partial ledger is \
+                 saved and rollback is available"
+            );
+        }
         progress(ExecutionProgress {
             done: total,
             total,
@@ -319,7 +379,23 @@ impl Engine {
     where
         F: Fn(ExecutionProgress) + Send + Sync,
     {
+        self.rollback_with_cancel(batch_id, progress, CancelToken::new())
+            .await
+    }
+
+    /// Cancellable variant of [`Engine::rollback`] used by the web console.
+    pub async fn rollback_with_cancel<F>(
+        &self,
+        batch_id: &str,
+        progress: F,
+        cancel: CancelToken,
+    ) -> Result<Ledger>
+    where
+        F: Fn(ExecutionProgress) + Send + Sync,
+    {
+        crate::cancel::check(&cancel)?;
         let _guard = self.mutation_lock.lock().await;
+        crate::cancel::check(&cancel)?;
         let mut ledger = self.state.load_ledger(batch_id)?;
         if ledger.status == LedgerStatus::RolledBack {
             bail!("batch {batch_id} is already rolled back");
@@ -336,7 +412,12 @@ impl Engine {
 
         let mut item_indices: Vec<usize> = (0..ledger.items.len()).collect();
         item_indices.reverse();
+        let mut cancelled = false;
         for (pos, idx) in item_indices.iter().enumerate() {
+            if cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
             let entry = ledger.items[*idx].clone();
             progress(ExecutionProgress {
                 done: pos,
@@ -400,7 +481,7 @@ impl Engine {
             .filter(|e| e.status.starts_with("failed"))
             .count();
         ledger.rollback = Some(record);
-        ledger.status = if failures == 0 {
+        ledger.status = if failures == 0 && !cancelled {
             LedgerStatus::RolledBack
         } else {
             LedgerStatus::PartiallyRolledBack
@@ -408,7 +489,7 @@ impl Engine {
         ledger.updated_at = Utc::now();
         self.state.save_ledger(&ledger)?;
         if let Ok(mut plan) = self.state.load_plan(batch_id) {
-            plan.status = if failures == 0 {
+            plan.status = if failures == 0 && !cancelled {
                 PlanStatus::RolledBack
             } else {
                 PlanStatus::PartiallyCompleted
@@ -422,9 +503,13 @@ impl Engine {
             serde_json::json!({
                 "status": ledger.status,
                 "failures": failures,
+                "cancelled": cancelled,
                 "entries": ledger.rollback.as_ref().map(|r| r.entries.len()).unwrap_or(0),
             }),
         )?;
+        if cancelled {
+            bail!("rollback cancelled by user; completed entries are already restored");
+        }
         progress(ExecutionProgress {
             done: total,
             total,

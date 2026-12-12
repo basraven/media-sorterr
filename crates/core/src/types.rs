@@ -712,7 +712,7 @@ impl Ledger {
             .filter(|i| i.status == LedgerItemStatus::Failed)
             .count();
         let successful = self.items.iter().filter(|i| i.status.is_success()).count();
-        self.status = if failed == 0 && successful > 0 {
+        self.status = if failed == 0 && successful == self.items.len() {
             LedgerStatus::Completed
         } else if successful > 0 {
             LedgerStatus::PartiallyCompleted

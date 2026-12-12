@@ -1,0 +1,45 @@
+# Automated version bumps, changelog entries, tags, and GitHub releases.
+# https://release-plz.dev
+#
+# Workflow:
+#   1. Merge conventional commits to main.
+#   2. The release-plz PR job opens/updates a "chore: release" PR.
+#   3. Merging that PR makes the release job create the tag and GitHub release.
+#   4. The tag triggers .github/workflows/release-artifacts.yml.
+
+[workspace]
+allow_dirty = false
+changelog_update = true
+git_release_enable = true
+git_tag_enable = true
+publish = false
+# This is an application, not a crates.io package: derive versions from git tags.
+git_only = true
+# Only release when the release PR is merged, not on every push to main.
+release_always = false
+semver_check = false
+pr_labels = ["release"]
+
+[[package]]
+name = "media-sorterr"
+git_tag_name = "v{{version}}"
+
+# Internal crates share the workspace version but do not get their own
+# releases, tags, or changelog files.
+[[package]]
+name = "media-sorterr-core"
+git_release_enable = false
+git_tag_enable = false
+changelog_update = false
+
+[[package]]
+name = "media-sorterr-media"
+git_release_enable = false
+git_tag_enable = false
+changelog_update = false
+
+[[package]]
+name = "media-sorterr-server"
+git_release_enable = false
+git_tag_enable = false
+changelog_update = false

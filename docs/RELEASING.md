@@ -1,0 +1,128 @@
+# Releasing
+
+Version bumps, changelogs, tags, binaries, checksums, and container images are
+automated. Maintainers merge conventional commits and approve the release PR;
+they do not edit versions by hand.
+
+## How it works
+
+```text
+merge feature/fix PRs to main
+        │
+        ▼
+release-plz PR workflow  →  opens "chore: release" PR
+        │                    (bumps workspace version + Cargo.lock + CHANGELOG.md)
+        ▼
+merge release PR
+        │
+        ▼
+release-plz release workflow  →  pushes vX.Y.Z tag + GitHub release
+        │
+        ▼
+release artifacts workflow
+   ├─ Linux x86_64 (musl)          ┐
+   ├─ Linux arm64 (musl, cross)    │  archives + SHA256SUMS
+   ├─ macOS Intel                  │  attached to the release
+   ├─ macOS Apple Silicon          │
+   ├─ Windows x64                  ┘
+   └─ GHCR image (amd64 + arm64)
+```
+
+Workflow files:
+
+| File | Purpose |
+| --- | --- |
+| `.github/workflows/release-plz-pr.yml` | Opens/updates the version-bump PR |
+| `.github/workflows/release-plz-release.yml` | Creates the tag and GitHub release |
+| `.github/workflows/release-artifacts.yml` | Builds binaries, checksums, and the container image |
+| `release-plz.toml` | Version/changelog/tag configuration |
+
+## Commit conventions
+
+release-plz reads [Conventional Commits](https://www.conventionalcommits.org):
+
+| Commit | Version impact |
+| --- | --- |
+| `fix: ...` | patch |
+| `feat: ...` | minor |
+| `feat!: ...` or `BREAKING CHANGE:` | major |
+| `docs:`, `test:`, `chore:`, `ci:`, `refactor:` | no release note (still merged) |
+
+The workspace keeps one shared version; the CLI package owns the `vX.Y.Z` tag
+while internal crates share the same version without separate releases.
+
+## One-time repository setup
+
+1. **Allow Actions to open pull requests**  
+   Settings → Actions → General → Workflow permissions:
+   - *Read and write permissions*
+   - enable *Allow GitHub Actions to create and approve pull requests*
+
+2. **Create a fine-grained personal access token** (recommended)  
+   Repository access: this repository. Permissions:
+   - Contents: read and write
+   - Pull requests: read and write
+
+   Save it as the repository secret `RELEASE_PLZ_TOKEN`.
+
+   Why a PAT? Tags pushed with the default `GITHUB_TOKEN` do not trigger other
+   workflows. With the PAT, the tag push automatically starts the artifact build.
+   Without it, releases still work but you must dispatch the artifact workflow
+   manually.
+
+3. **Enable private vulnerability reporting**  
+   Settings → Security → Advisories.
+
+4. Optionally protect `main` and require the CI check before merging.
+
+## First release
+
+1. Merge at least one `feat:` or `fix:` commit to `main`.
+2. The **release-plz PR** workflow opens `chore: release`.
+3. Review the version and `CHANGELOG.md`, then merge.
+4. The **release-plz release** workflow tags `vX.Y.Z` and creates the release.
+5. The artifact workflow attaches:
+
+   ```text
+   media-sorterr-<version>-x86_64-unknown-linux-musl.tar.gz
+   media-sorterr-<version>-aarch64-unknown-linux-musl.tar.gz
+   media-sorterr-<version>-x86_64-apple-darwin.tar.gz
+   media-sorterr-<version>-aarch64-apple-darwin.tar.gz
+   media-sorterr-<version>-x86_64-pc-windows-msvc.zip
+   SHA256SUMS
+   ```
+
+   and publishes `ghcr.io/<owner>/media-sorterr:<version>` and `:latest`.
+
+If the artifact workflow did not run (no PAT configured), open **Actions →
+release artifacts → Run workflow**, enter the tag (for example `v0.2.0`), and
+run it.
+
+## Manual checks before merging a release PR
+
+- CI is green on the release branch.
+- The changelog reads well and does not contain internal noise.
+- Breaking changes are called out.
+- Docker build still succeeds (the artifact workflow enforces it).
+
+## Rolling back a bad release
+
+1. Do not delete the tag if the container image was already pulled.
+2. Mark the GitHub release as a pre-release or edit the notes.
+3. Fix forward with a `fix:` commit; release-plz will bump the patch version.
+4. If the binary is unusable, publish a new patch release and update `latest`.
+
+## Making the repository public later
+
+The repository is currently private. Before switching visibility:
+
+- Confirm `RELEASE_PLZ_TOKEN` and Actions permissions are set. Public repos get
+  free standard runners; arm64 Linux is built with `cross`, so no paid arm64
+  runner is required.
+- Verify no secrets or personal paths are committed:
+  `git log -p | rg -i 'token|secret|password'` and check `config/`.
+- Enable private vulnerability reporting and Dependabot alerts.
+- Add repository description, topics (`rust`, `self-hosted`, `photo-manager`,
+  `media-organizer`, `axum`), and the README screenshot.
+- Check that badges resolve and the license is detected as MIT.
+- Keep `main` protected with CI required.

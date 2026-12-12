@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and releases use
+[Semantic Versioning](https://semver.org/).
+
+Release notes are maintained automatically by
+[release-plz](https://release-plz.dev) from Conventional Commits.
+
+## [Unreleased]
+
+### Added
+
+- Read-only analysis → approval → verified execution workflow with rollback.
+- Place-aware activity labels, event clustering, and archive deduplication.
+- Embedded admin console with contact sheets, live jobs, and a settings editor.
+- Cancellable analysis, execution, and rollback jobs.
+- Include/exclude extension filtering.
+- Automated cross-platform releases and GHCR images.
+
+[Unreleased]: https://github.com/basraven/media-sorterr/commits/main

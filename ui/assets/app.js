@@ -135,9 +135,11 @@ function statusClass(status) {
   if (["completed", "succeeded", "approved"].includes(status)) return "approved";
   if (["failed", "partially_completed", "denied"].includes(status)) return "failed";
   if (["executing", "running", "queued"].includes(status)) return "executing";
+  if (["cancelled"].includes(status)) return "cancelled";
   if (["rolled_back", "partially_rolled_back"].includes(status)) return "rolled_back";
   return "draft";
 }
+const isActiveJob = (job) => !["succeeded", "failed", "cancelled"].includes(job.status);
 function planKindLabel(kind) { return kind === "archive_dedup" ? "archive dedup" : "landing import"; }
 function statusLabel(status) { return String(status || "").replaceAll("_", " "); }
 function fmtOffset(minutes) {
@@ -479,9 +481,10 @@ async function pollJobs() {
   let changed = false;
   for (const job of state.jobs) {
     const was = previous.get(job.id);
-    if (was && was !== job.status && ["succeeded", "failed"].includes(job.status)) {
+    if (was && was !== job.status && ["succeeded", "failed", "cancelled"].includes(job.status)) {
       changed = true;
       if (job.status === "succeeded") toast(`${job.kind.replaceAll("_", " ")} completed${job.plan_id ? ` — ${shortId(job.plan_id)}` : ""}.`);
+      else if (job.status === "cancelled") toast(`${job.kind.replaceAll("_", " ")} cancelled.`);
       else toast(`${job.kind.replaceAll("_", " ")} failed: ${job.error || job.message}`, true);
     }
     previous.set(job.id, job.status);
@@ -509,7 +512,7 @@ function updateBadges() {
   const drafts = state.plans.filter((p) => p.status === "draft");
   const pending = drafts.reduce((n, p) => n + (p.summary?.pending || 0), 0);
   const low = drafts.reduce((n, p) => n + (p.summary?.low_confidence_clusters || 0), 0);
-  const running = state.jobs.filter((j) => !["succeeded", "failed"].includes(j.status)).length;
+  const running = state.jobs.filter(isActiveJob).length;
   const failures = state.ledgers.filter((l) => l.failures > 0 || ["partially_completed", "failed"].includes(l.status)).length;
   const reviewBadge = $("nav-review-badge");
   reviewBadge.textContent = drafts.length ? String(drafts.length) : "";
@@ -522,6 +525,17 @@ function updateBadges() {
   ledgerBadge.textContent = failures ? String(failures) : "";
   ledgerBadge.classList.toggle("hidden", !failures);
   ledgerBadge.classList.toggle("bad", failures > 0);
+}
+
+async function cancelJob(job) {
+  try {
+    await api(`/api/jobs/${encodeURIComponent(job.id)}/cancel`, { method: "POST", body: {} });
+    toast(`Cancelling ${job.kind.replaceAll("_", " ")} — it will stop after the current step.`);
+    await loadJobs();
+    renderCurrentView();
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 
 async function startAnalysis(kind) {
@@ -555,7 +569,7 @@ function renderOverview() {
   const pending = drafts.reduce((n, p) => n + (p.summary?.pending || 0), 0);
   const low = drafts.reduce((n, p) => n + (p.summary?.low_confidence_clusters || 0), 0);
   const duplicates = drafts.reduce((n, p) => n + (p.summary?.duplicates || 0), 0);
-  const running = state.jobs.filter((j) => !["succeeded", "failed"].includes(j.status)).length;
+  const running = state.jobs.filter(isActiveJob).length;
   const completed = plans.filter((p) => p.status === "completed").length;
   const attention = [];
   for (const plan of drafts) {
@@ -1697,7 +1711,7 @@ function closeDetail() { $("detail").classList.add("hidden"); $("detail-body").r
 function renderJobs() {
   const box = $("view-jobs");
   clear(box);
-  const running = state.jobs.filter((j) => !["succeeded", "failed"].includes(j.status));
+  const running = state.jobs.filter(isActiveJob);
   const failed = state.jobs.filter((j) => j.status === "failed");
   const succeeded = state.jobs.filter((j) => j.status === "succeeded");
   const query = state.search.toLowerCase();
@@ -1705,6 +1719,7 @@ function renderJobs() {
     if (state.jobFilter === "running" && !running.includes(job)) return false;
     if (state.jobFilter === "failed" && job.status !== "failed") return false;
     if (state.jobFilter === "succeeded" && job.status !== "succeeded") return false;
+    if (state.jobFilter === "cancelled" && job.status !== "cancelled") return false;
     if (!query) return true;
     return `${job.kind} ${job.status} ${job.stage} ${job.message} ${job.error || ""} ${job.plan_id || ""}`.toLowerCase().includes(query);
   });
@@ -1723,7 +1738,7 @@ function renderJobs() {
     metric("Total", state.jobs.length, "in this process", ""),
   ));
   const toolbar = el("div", { class: "section-toolbar" },
-    filterSelect("job-filter", "Filter", [["all", "All jobs"], ["running", "Running"], ["succeeded", "Succeeded"], ["failed", "Failed"]], state.jobFilter, (value) => { state.jobFilter = value; renderJobs(); }),
+    filterSelect("job-filter", "Filter", [["all", "All jobs"], ["running", "Running"], ["succeeded", "Succeeded"], ["failed", "Failed"], ["cancelled", "Cancelled"]], state.jobFilter, (value) => { state.jobFilter = value; renderJobs(); }),
     el("span", { class: "spacer" }),
     el("span", { class: "muted small", text: `${jobs.length} shown` }),
   );
@@ -1746,6 +1761,7 @@ function renderJobCard(job, active) {
         el("span", { class: `pill ${statusClass(job.status)}`, text: job.status }),
         job.plan_id ? el("button", { class: "btn tiny ghost", onclick: () => selectPlan(job.plan_id), text: shortId(job.plan_id) }) : null,
         active ? el("span", { class: "status-dot ok" }) : null,
+        active ? el("button", { class: "btn tiny secondary", onclick: () => cancelJob(job), text: "Cancel run" }) : null,
       ),
       el("span", { class: "job-time", text: `${relativeDate(job.created_at)} · ${job.id}` }),
     ),
@@ -1873,17 +1889,122 @@ async function loadSettings() {
 }
 
 const SETTINGS_SECTIONS = {
-  paths: ["Paths", "Landing and archive roots apply to new scans immediately. State directory is startup-only."],
-  scan: ["Scanning", "Settling guard, recursion, hidden files, and probe concurrency."],
-  clustering: ["Clustering", "Burst window, spatial split, confidence thresholds, and extrapolation."],
-  folders: ["Folders & names", "Template tokens, sanitization, and collision policy."],
-  transfer: ["Transfers", "Copy/move defaults and verification behavior for approved batches."],
-  dedupe: ["Deduplication", "Exact/perceptual duplicate policy for landing imports."],
-  archive_dedup: ["Archive dedup", "Repository scan policy and quarantine location."],
-  inference: ["Inference", "Local CPU or remote worker, device policy, and visual analysis."],
-  geocoding: ["Geocoding", "Reverse geocoding enables place-aware activity labels."],
-  metadata: ["Metadata write-back", "Approved XMP sidecar enrichment; EXIF rewriting is not implemented."],
-  "notifications.ntfy": ["ntfy notifications", "Approval-needed, completion, and failure alerts."],
+  paths: ["Folders", "Where new files arrive and where your sorted archive lives."],
+  scan: ["Import rules", "Which files are picked up, and when they are ready to process."],
+  clustering: ["Grouping", "How files are grouped into events, and when the app fills in details it could not read."],
+  folders: ["Folders & names", "How destination folders and file names are built."],
+  transfer: ["Transfers", "What happens to approved files when you run a batch."],
+  dedupe: ["Duplicates on import", "Skip files that already exist in your archive."],
+  archive_dedup: ["Duplicates in the archive", "Find repeated files already in the archive and move the extras to quarantine. Nothing is deleted."],
+  inference: ["Image analysis", "How the app looks at the pictures themselves. The built-in option is basic; a remote worker can do more."],
+  geocoding: ["Place names", "Turn GPS coordinates into place names so labels read like “Walk - Marienplatz”."],
+  metadata: ["Sidecar metadata", "Optionally save the details the app worked out in a small .xmp file next to each photo. Your original photos are never rewritten."],
+  "notifications.ntfy": ["Phone notifications", "Send a push message when a plan needs approval, a job finishes, or something fails."],
+};
+
+/// Friendly field names. Keys are dotted paths; missing keys fall back to a readable version.
+const SETTING_LABELS = {
+  "paths.landing_zone": "Incoming folder",
+  "paths.archive_root": "Archive folder",
+  "paths.create_archive_root": "Create the archive folder if it is missing",
+  "scan.recursive": "Include subfolders",
+  "scan.follow_symlinks": "Follow symlinks and shortcuts",
+  "scan.ignore_hidden": "Skip hidden files and folders",
+  "scan.settle_window_secs": "Wait for files to stop changing (seconds)",
+  "scan.settle_max_wait_secs": "Maximum wait for unsettled files (seconds)",
+  "scan.max_probe_concurrency": "Files inspected at the same time",
+  "scan.extension_filter": "Which files to import",
+  "scan.include_extensions": "Only import these file types",
+  "scan.exclude_extensions": "Skip these file types",
+  "clustering.gap_hours": "Start a new event after this many hours",
+  "clustering.spatial_split_km": "Start a new event after moving this far (km)",
+  "clustering.extrapolate_time": "Fill in missing times from nearby files",
+  "clustering.extrapolate_gps": "Fill in missing locations from nearby files",
+  "clustering.extrapolate_device": "Fill in a missing camera from nearby files",
+  "clustering.neighbor_max_gap_minutes": "Borrow details only within (minutes)",
+  "clustering.low_confidence_threshold": "Flag plans below this score",
+  "clustering.activity_confidence_threshold": "Flag activity guesses below this score",
+  "clustering.min_cluster_size_for_confidence": "Minimum event size to trust a label",
+  "clustering.default_utc_offset_minutes": "Assume this UTC offset when missing (minutes)",
+  "folders.folder_template": "Folder name pattern",
+  "folders.filename_template": "File name pattern",
+  "folders.on_collision": "If a file with that name already exists",
+  "folders.collision_suffix": "Suffix used when renaming",
+  "folders.sanitize_max_segment_len": "Maximum folder or file name length",
+  "transfer.default_mode": "Default way to handle approved files",
+  "transfer.preserve_mtime": "Keep the original modified time",
+  "transfer.require_all_items_decided": "Require every file to be approved or denied",
+  "transfer.verify_source_unchanged": "Re-check that a file has not changed before moving it",
+  "dedupe.mode": "Duplicate detection",
+  "dedupe.check_archive": "Compare against the archive",
+  "dedupe.index_archive_on_first_run": "Index the archive on the first run",
+  "dedupe.perceptual_threshold": "How similar images must look to count as duplicates",
+  "dedupe.reimport_already_archived": "Import files that are already in the archive",
+  "archive_dedup.mode": "Duplicate detection",
+  "archive_dedup.keeper": "Which copy to keep",
+  "archive_dedup.perceptual_threshold": "How similar images must look to count as duplicates",
+  "archive_dedup.max_perceptual_compare": "Comparison safety limit",
+  "archive_dedup.ignore_hidden": "Skip hidden files and folders",
+  "archive_dedup.quarantine_dir": "Quarantine folder",
+  "inference.backend": "Where image analysis runs",
+  "inference.device": "Hardware to use",
+  "inference.visual_analysis": "Look at image content",
+  "inference.max_image_pixels": "Largest image to analyze (pixels)",
+  "inference.onnx_model_path": "Local model file",
+  "inference.remote_url": "Remote worker URL",
+  "inference.remote_api_key_env": "Remote token variable name",
+  "inference.remote_timeout_secs": "Remote timeout (seconds)",
+  "geocoding.enabled": "Look up place names",
+  "geocoding.provider": "Place lookup service",
+  "geocoding.endpoint": "Service URL",
+  "geocoding.user_agent": "Request identifier",
+  "geocoding.cache_ttl_days": "Remember place names for (days)",
+  "geocoding.min_interval_ms": "Wait between lookups (ms)",
+  "metadata.write_back": "Write sidecar metadata files",
+  "metadata.sidecar_xmp": "Use XMP sidecar files",
+  "metadata.write_back_fields": "Details to write",
+  "notifications.ntfy.enabled": "Send phone notifications",
+  "notifications.ntfy.server": "Notification server URL",
+  "notifications.ntfy.topic": "Topic",
+  "notifications.ntfy.priority": "Priority",
+  "notifications.ntfy.token_env": "Token variable name",
+  "notifications.ntfy.notify_on_approval_required": "Notify when a plan needs approval",
+  "notifications.ntfy.notify_on_job_complete": "Notify when a job finishes",
+  "notifications.ntfy.notify_on_failure": "Notify when something fails",
+};
+
+/// Extra explanation shown under fields where the label alone may still be unclear.
+const SETTING_HINTS = {
+  "paths.landing_zone": "New photos and videos are picked up from here.",
+  "paths.archive_root": "Sorted files are copied or moved into this folder.",
+  "scan.settle_window_secs": "Files that are still being copied are skipped until they stop changing.",
+  "scan.settle_max_wait_secs": "After this long, unfinished files are left for the next run.",
+  "scan.max_probe_concurrency": "Higher is faster but uses more CPU and disk.",
+  "scan.include_extensions": "Comma-separated, for example: jpg, heic, mp4.",
+  "scan.exclude_extensions": "Comma-separated. Everything else that is a photo or video is imported.",
+  "clustering.gap_hours": "Files taken further apart than this become separate events.",
+  "clustering.spatial_split_km": "Files taken further apart than this become separate events.",
+  "clustering.low_confidence_threshold": "Between 0 and 1. Higher means more plans get flagged for review.",
+  "clustering.activity_confidence_threshold": "Between 0 and 1. Higher means more guesses are flagged.",
+  "clustering.min_cluster_size_for_confidence": "Labels from small groups are treated as less certain.",
+  "clustering.default_utc_offset_minutes": "For example 60 for CET. Only used when a file has no timezone.",
+  "folders.collision_suffix": "For example -{n} turns photo.jpg into photo-1.jpg.",
+  "folders.sanitize_max_segment_len": "Longer names are shortened before writing.",
+  "transfer.default_mode": "Copy keeps the original in the landing zone; move removes it after verification.",
+  "dedupe.perceptual_threshold": "0 means pixel-identical; higher allows more difference. 8 is a good start.",
+  "dedupe.reimport_already_archived": "Turn this on only if you want duplicates imported again.",
+  "archive_dedup.keeper": "Other copies are moved to quarantine and can be restored.",
+  "archive_dedup.perceptual_threshold": "0 means pixel-identical; higher allows more difference.",
+  "archive_dedup.max_perceptual_compare": "Caps how many image pairs are compared. Lower is faster.",
+  "archive_dedup.quarantine_dir": "Relative to the archive folder. Files are never deleted.",
+  "inference.remote_url": "Only used when analysis runs on a remote worker.",
+  "inference.remote_api_key_env": "The name of the environment variable that holds the token, not the token itself.",
+  "geocoding.endpoint": "Nominatim-compatible service used to translate coordinates into place names.",
+  "geocoding.cache_ttl_days": "Lookups are cached so repeat runs stay fast.",
+  "metadata.write_back": "Adds a small .xmp file next to sorted photos. Originals are never modified.",
+  "metadata.write_back_fields": "Comma-separated, for example: gps, capture_time, city.",
+  "notifications.ntfy.server": "Your ntfy server, for example https://ntfy.sh.",
+  "notifications.ntfy.token_env": "The name of the environment variable that holds the token.",
 };
 
 const SETTING_ENUMS = {
@@ -1896,10 +2017,32 @@ const SETTING_ENUMS = {
   "inference.device": ["auto", "cpu", "gpu"],
   "geocoding.provider": ["nominatim"],
   "notifications.ntfy.priority": ["min", "low", "default", "high", "urgent"],
+  "scan.extension_filter": ["include", "exclude"],
+};
+
+const SETTING_ENUM_LABELS = {
+  "scan.extension_filter": {
+    include: "Only import the file types listed below",
+    exclude: "Import every photo/video type except those listed below",
+  },
+  "transfer.default_mode": { copy: "Copy (keep the original)", move: "Move (remove the original)" },
+  "folders.on_collision": { rename: "Add a number to the new file", skip: "Leave the existing file alone" },
+  "dedupe.mode": { off: "Off", exact: "Identical files only", perceptual: "Identical and visually similar" },
+  "archive_dedup.mode": { exact: "Identical files only", perceptual: "Identical and visually similar" },
+  "archive_dedup.keeper": {
+    oldest: "Oldest file",
+    newest: "Newest file",
+    largest: "Largest file",
+    shortest_path: "Shallowest location",
+  },
+  "inference.backend": { local: "On this machine", remote: "On a remote worker" },
+  "inference.device": { auto: "Automatic", cpu: "CPU", gpu: "GPU" },
 };
 
 const SETTINGS_FIELD_ORDER = {
   paths: ["landing_zone", "archive_root", "create_archive_root"],
+  scan: ["extension_filter", "include_extensions", "exclude_extensions", "recursive", "ignore_hidden", "follow_symlinks", "settle_window_secs", "settle_max_wait_secs", "max_probe_concurrency"],
+  clustering: ["gap_hours", "spatial_split_km", "default_utc_offset_minutes", "extrapolate_time", "extrapolate_gps", "extrapolate_device", "neighbor_max_gap_minutes", "activity_confidence_threshold", "low_confidence_threshold", "min_cluster_size_for_confidence"],
   geocoding: ["enabled", "provider", "endpoint", "user_agent", "cache_ttl_days", "min_interval_ms"],
   metadata: ["write_back", "sidecar_xmp", "write_back_fields"],
   "notifications.ntfy": ["enabled", "server", "topic", "priority", "token_env", "notify_on_approval_required", "notify_on_job_complete", "notify_on_failure"],
@@ -1917,7 +2060,21 @@ function humanizeSetting(key) {
   return (base.charAt(0).toUpperCase() + base.slice(1)) + (unit ? ` (${unit[1]})` : "");
 }
 
+function settingLabel(path) {
+  return SETTING_LABELS[path] || humanizeSetting(path.split(".").pop());
+}
+
+function settingHint(path) {
+  return SETTING_HINTS[path] || "";
+}
+
+function optionLabel(path, option) {
+  return SETTING_ENUM_LABELS[path]?.[option] || option.replaceAll("_", " ");
+}
+
 const SETTING_DEPENDENCIES = [
+  { watcher: "scan.extension_filter", enabled: (v) => v === "include", targets: ["include_extensions"] },
+  { watcher: "scan.extension_filter", enabled: (v) => v === "exclude", targets: ["exclude_extensions"] },
   { watcher: "geocoding.enabled", enabled: (v) => v === true, targets: ["provider", "endpoint", "user_agent", "cache_ttl_days", "min_interval_ms"] },
   { watcher: "inference.backend", enabled: (v) => v === "remote", targets: ["remote_url", "remote_api_key_env", "remote_timeout_secs"] },
   { watcher: "inference.visual_analysis", enabled: (v) => v === true, targets: ["max_image_pixels", "onnx_model_path"] },
@@ -1957,11 +2114,18 @@ function settingField(path, value) {
   if (enumValues) {
     type = "enum";
     control = el("select", { id: inputId });
-    for (const option of enumValues) control.append(el("option", { value: option, text: option.replaceAll("_", " "), selected: value === option }));
+    for (const option of enumValues) control.append(el("option", { value: option, text: optionLabel(path, option), selected: value === option }));
   } else if (typeof value === "boolean") {
     type = "boolean";
     control = el("input", { type: "checkbox", id: inputId, checked: value });
-    return el("label", { class: "settings-bool", for: inputId }, control, humanizeSetting(path.split(".").pop()));
+    const hint = settingHint(path);
+    return el("label", { class: `settings-bool ${hint ? "has-hint" : ""}`, for: inputId },
+      control,
+      el("span", { class: "settings-bool-text" },
+        settingLabel(path),
+        hint ? el("span", { class: "settings-hint", text: hint }) : null,
+      ),
+    );
   } else if (typeof value === "number") {
     type = "number";
     const display = Number.isInteger(value) ? value : Number(value.toFixed(4));
@@ -1975,9 +2139,11 @@ function settingField(path, value) {
   }
   control.dataset.settingPath = path;
   control.dataset.settingType = type;
+  const hint = settingHint(path);
   return el("label", { class: `settings-field ${isWide ? "wide" : ""}`, for: inputId },
-    humanizeSetting(path.split(".").pop()),
+    settingLabel(path),
     control,
+    hint ? el("span", { class: "settings-hint", text: hint }) : null,
   );
 }
 
@@ -2016,7 +2182,7 @@ function renderSettingsForm(settings) {
     el("div", { class: "settings-footer" },
       el("button", { class: "btn primary", id: "settings-save", onclick: saveSettings, text: "Save settings" }),
       el("button", { class: "btn secondary", onclick: () => loadSettings().then(renderSystem), text: "Discard changes" }),
-      el("span", { class: "muted small", text: "Saved to state_dir/settings.override.toml · applied to new jobs immediately" }),
+      el("span", { class: "muted small", text: "Saved to disk · applied to new jobs immediately" }),
     ));
   queueMicrotask(() => {
     for (const input of root.querySelectorAll("[data-setting-path]")) {
@@ -2074,7 +2240,7 @@ function renderSystem() {
   box.append(el("div", { class: "page-head" },
     el("div", null,
       el("h1", { text: "Settings" }),
-      el("p", { text: "Edit configuration here. Settings are saved to state_dir/settings.override.toml and applied immediately to new scans, plans, and jobs. Running jobs keep their snapshot." }),
+      el("p", { text: "Change how media-sorterr imports, groups, and moves files. Changes are saved to disk and apply to the next scan or batch. Running jobs keep their current settings." }),
     ),
     el("div", { class: "row gap wrap" },
       el("button", { class: "btn primary", onclick: saveSettings, text: "Save settings" }),

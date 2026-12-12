@@ -29,6 +29,34 @@ const plans = await (await fetch(`${base}/api/plans`)).json();
 assert(plans.plans?.length, "no plans available; run a landing analysis first");
 const batch = plans.plans[0].batch_id;
 
+// Cancellation: start a scan and cancel it immediately. The engine checks the
+// flag between files/stages, so the job must end as `cancelled`, not `failed`.
+const cancellable = await (
+  await fetch(`${base}/api/analyze`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  })
+).json();
+const cancelResponse = await fetch(`${base}/api/jobs/${cancellable.id}/cancel`, { method: "POST" });
+assert(cancelResponse.ok, `cancel request failed: ${cancelResponse.status}`);
+let cancelledJob = null;
+for (let i = 0; i < 120; i += 1) {
+  const job = await (await fetch(`${base}/api/jobs/${cancellable.id}`)).json();
+  if (["cancelled", "succeeded", "failed"].includes(job.status)) {
+    cancelledJob = job;
+    break;
+  }
+  await sleep(100);
+}
+assert(cancelledJob, "cancelled job did not reach a terminal state");
+assert(
+  cancelledJob.status === "cancelled",
+  `expected cancelled, got ${cancelledJob.status}: ${cancelledJob.message}`,
+);
+const secondCancel = await fetch(`${base}/api/jobs/${cancellable.id}/cancel`, { method: "POST" });
+assert(secondCancel.status === 409, `finished job cancel should be 409, got ${secondCancel.status}`);
+
 await mkdir(output, { recursive: true });
 const browser = await chromium.launch({
   executablePath,
@@ -114,6 +142,26 @@ try {
     (await page.locator("#settings-form .settings-panel").count()) >= 8,
     "editable settings form did not render",
   );
+  assert(
+    (await page.locator('[data-setting-path="scan.extension_filter"]').count()) === 1,
+    "include/exclude extension selector missing",
+  );
+  assert(
+    (await page.locator("#settings-form .settings-hint").count()) >= 10,
+    "plain-English settings hints missing",
+  );
+  const extensionState = await page.evaluate(() => ({
+    includeDisabled: document.querySelector('[data-setting-path="scan.include_extensions"]').disabled,
+    excludeDisabled: document.querySelector('[data-setting-path="scan.exclude_extensions"]').disabled,
+  }));
+  assert(!extensionState.includeDisabled && extensionState.excludeDisabled, "include mode should enable include list only");
+  await page.selectOption('[data-setting-path="scan.extension_filter"]', "exclude");
+  const excludeState = await page.evaluate(() => ({
+    includeDisabled: document.querySelector('[data-setting-path="scan.include_extensions"]').disabled,
+    excludeDisabled: document.querySelector('[data-setting-path="scan.exclude_extensions"]').disabled,
+  }));
+  assert(excludeState.includeDisabled && !excludeState.excludeDisabled, "exclude mode should enable exclude list only");
+  await page.selectOption('[data-setting-path="scan.extension_filter"]', "include");
   await page.locator("#settings-form #settings-save").click();
   await page.waitForFunction(
     () => document.getElementById("toast")?.textContent?.includes("Settings saved"),
@@ -179,6 +227,21 @@ try {
     "mobile settings should be a single column",
   );
   await phone.screenshot({ path: `${output}/settings-390.png` });
+
+  await phone.goto(`${base}/#plan=${encodeURIComponent(batch)}`, { waitUntil: "networkidle" });
+  await phone.waitForSelector(".review-head h2");
+  const mobileHead = await phone.evaluate(() => {
+    const head = document.querySelector(".review-head");
+    const title = head.querySelector("h2");
+    return {
+      headWidth: head.getBoundingClientRect().width,
+      titleWidth: title.getBoundingClientRect().width,
+      titleHeight: title.getBoundingClientRect().height,
+    };
+  });
+  assert(mobileHead.titleWidth > 220, `mobile review title collapsed: ${mobileHead.titleWidth}px`);
+  assert(mobileHead.titleHeight < 90, `mobile review title wrapped too far: ${mobileHead.titleHeight}px`);
+  await phone.screenshot({ path: `${output}/review-390.png` });
   await mobile.close();
 
   assert(errors.length === 0, `browser errors:\n${errors.join("\n")}`);

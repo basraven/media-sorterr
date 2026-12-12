@@ -14,6 +14,7 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 use walkdir::WalkDir;
 
+use crate::cancel::CancelToken;
 use crate::config::{DedupeMode, KeeperPolicy};
 use crate::hash::{hamming_distance, parse_dhash, sha256_file};
 use crate::pathfmt::sanitize_filename_override;
@@ -78,7 +79,22 @@ impl Engine {
     where
         F: Fn(AnalysisProgress) + Send + Sync,
     {
+        self.analyze_archive_with_cancel(progress, CancelToken::new())
+            .await
+    }
+
+    /// Cancellable variant of [`Engine::analyze_archive`] used by the web console.
+    pub async fn analyze_archive_with_cancel<F>(
+        &self,
+        progress: F,
+        cancel: CancelToken,
+    ) -> Result<AnalysisPlan>
+    where
+        F: Fn(AnalysisProgress) + Send + Sync,
+    {
+        crate::cancel::check(&cancel)?;
         let _guard = self.mutation_lock.lock().await;
+        crate::cancel::check(&cancel)?;
         let started = Utc::now();
         let batch_id = format!(
             "dedup-{}-{}",
@@ -107,6 +123,7 @@ impl Engine {
         })
         .await
         .context("archive scan task failed")??;
+        crate::cancel::check(&cancel)?;
         let mut warnings = Vec::new();
         if files.is_empty() {
             let mut plan = self.archive_plan_shell(batch_id, archive_root, started);
@@ -131,6 +148,7 @@ impl Engine {
         let concurrency = self.config.scan.max_probe_concurrency.max(1);
         let mut done = 0usize;
         for chunk in files.chunks_mut(concurrency) {
+            crate::cancel::check(&cancel)?;
             let mut set: JoinSet<(usize, Result<String>)> = JoinSet::new();
             for (offset, file) in chunk.iter().enumerate() {
                 let path = file.path.clone();
@@ -165,6 +183,7 @@ impl Engine {
         }
         files.retain(|f| !f.sha256.is_empty());
 
+        crate::cancel::check(&cancel)?;
         // Perceptual stage (opt-in by mode). Bound the O(n^2) comparison.
         let mut perceptual_ok = false;
         if matches!(self.config.archive_dedup.mode, DedupeMode::Perceptual) {
@@ -194,6 +213,7 @@ impl Engine {
                 );
                 let ids: Vec<String> = candidates.iter().map(|&i| format!("archive-{i}")).collect();
                 for (batch_no, batch) in candidates.chunks(32).enumerate() {
+                    crate::cancel::check(&cancel)?;
                     let inputs: Vec<VisualInput> = batch
                         .iter()
                         .enumerate()
