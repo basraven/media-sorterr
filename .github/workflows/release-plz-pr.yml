@@ -17,7 +17,12 @@ jobs:
   release-plz-pr:
     name: Open/update release PR
     runs-on: ubuntu-latest
-    if: github.repository_owner == 'basraven'
+    # A release PR merge must not open the next release PR. Without this guard
+    # the merge commit looks like an unreleased change and releases loop.
+    if: >-
+      github.repository_owner == 'basraven' &&
+      !contains(github.event.head_commit.message, 'release-plz-') &&
+      !startsWith(github.event.head_commit.message, 'chore: release ')
     steps:
       - uses: actions/checkout@v7
         with:
