@@ -53,6 +53,10 @@ while internal crates share the same version without separate releases.
 
 ## One-time repository setup
 
+> **Repository format:** use a SHA-1 repository. GitHub's SHA-256 repositories
+> are still a preview and release-plz (libgit2) cannot open them yet.
+
+
 1. **Allow Actions to open pull requests**  
    Settings → Actions → General → Workflow permissions:
    - *Read and write permissions*
@@ -65,10 +69,11 @@ while internal crates share the same version without separate releases.
 
    Save it as the repository secret `RELEASE_PLZ_TOKEN`.
 
-   Why a PAT? Tags pushed with the default `GITHUB_TOKEN` do not trigger other
-   workflows. With the PAT, the tag push automatically starts the artifact build.
-   Without it, releases still work but you must dispatch the artifact workflow
-   manually.
+   Why a PAT? Events created with the default `GITHUB_TOKEN` do not trigger other
+   workflows. With the PAT, CI runs on the release PR automatically and the tag
+   push starts the artifact build. Without it:
+   - CI on the release PR may wait for manual approval;
+   - the tag is created but `release-artifacts` must be dispatched manually.
 
 3. **Enable private vulnerability reporting**  
    Settings → Security → Advisories.
