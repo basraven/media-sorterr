@@ -9,6 +9,12 @@ Release notes are maintained automatically by
 
 ## [Unreleased]
 
+## [0.1.0](https://github.com/basraven/media-sorterr/releases/tag/v0.1.0) - 2026-12-12
+
+### Other
+
+- add sorter, approval workflow, and editable console
+
 ### Added
 
 - Read-only analysis → approval → verified execution workflow with rollback.
