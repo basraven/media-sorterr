@@ -6,7 +6,7 @@ external services.
 
 [![ci](https://github.com/basraven/media-sorterr/actions/workflows/ci.yml/badge.svg)](https://github.com/basraven/media-sorterr/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/basraven/media-sorterr?include_prereleases)](https://github.com/basraven/media-sorterr/releases)
-[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![license: GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 [![rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](Cargo.toml)
 
 ![Operations overview](docs/assets/overview.png)
@@ -72,6 +72,11 @@ chmod +x media-sorterr
 ```
 
 Each release includes `SHA256SUMS`.
+
+> **Windows:** release binaries are unsigned by default, so SmartScreen may show
+> “unrecognized app”. Verify the download against `SHA256SUMS` and choose
+> **More info → Run anyway**. Maintainers can enable optional Authenticode signing
+> with the `WINDOWS_CERTIFICATE` and `WINDOWS_CERTIFICATE_PASSWORD` secrets.
 
 ### Container
 
@@ -275,5 +280,5 @@ Please report vulnerabilities privately via GitHub Security Advisories. See
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Bundled fonts are licensed under the SIL Open Font
+GNU General Public License v3.0 — see [LICENSE](LICENSE). Bundled fonts remain licensed under the SIL Open Font
 License; their license files live in `ui/assets/fonts/`.

@@ -83,5 +83,5 @@ Security issues must go through [SECURITY.md](SECURITY.md), not public issues.
 
 ## License
 
-By contributing you agree that your contribution is licensed under the MIT
-License.
+By contributing you agree that your contribution is licensed under the GNU
+General Public License, version 3.

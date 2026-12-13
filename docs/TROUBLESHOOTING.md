@@ -131,6 +131,22 @@ and make sure the landing zone is readable.
 - Disable `inference.visual_analysis` if you only need ordering and metadata.
 - A release build is dramatically faster than a debug build.
 
+## Windows SmartScreen says "unrecognized app"
+
+Windows builds are **unsigned** by default, so SmartScreen shows
+"Microsoft Defender SmartScreen prevented an unrecognized app from starting".
+The binary is intact; this is a reputation warning, not a virus detection.
+
+1. Verify the download against `SHA256SUMS` from the same release.
+2. Choose **More info → Run anyway**.
+
+Only Authenticode signing removes the warning. An **EV** certificate is trusted
+immediately; an **OV** certificate earns reputation over time. Releases can be
+signed by setting the repository secrets `WINDOWS_CERTIFICATE` (base64-encoded
+PFX) and `WINDOWS_CERTIFICATE_PASSWORD`; `release-artifacts.yml` then signs and
+verifies the executable before packaging. Without those secrets the build remains
+unsigned.
+
 ## Windows-specific issues
 
 - Use forward slashes (`C:/Photos/incoming`) in TOML to avoid escaping.

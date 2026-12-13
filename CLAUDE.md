@@ -78,7 +78,10 @@ Required repository secret `RELEASE_PLZ_TOKEN` (fine-grained PAT):
 
 Never print, commit, or log the token. Repository Actions settings: default
 workflow permissions = read; "Allow GitHub Actions to create and approve pull
-requests" = enabled.
+requests" = enabled. Optional Windows signing uses `WINDOWS_CERTIFICATE` (base64
+PFX) and `WINDOWS_CERTIFICATE_PASSWORD`; unsigned builds trigger SmartScreen.
+History rewrites/force-pushed tags require an explicit user privacy/security
+request and must preserve uncommitted work.
 
 When changing automation, keep `.github/workflows/`, `release-plz.toml`,
 `docs/RELEASING.md`, `AGENTS.md`, and this file consistent. Validate workflow YAML

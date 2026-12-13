@@ -88,10 +88,18 @@ in `release-plz.toml` (`release_commits`); update both together.
    - CI on the release PR may wait for manual approval;
    - the tag is created but `release-artifacts` must be dispatched manually.
 
-3. **Enable private vulnerability reporting**  
+3. **Optional Windows code signing**  
+   Add repository secrets `WINDOWS_CERTIFICATE` (base64-encoded PFX) and
+   `WINDOWS_CERTIFICATE_PASSWORD`. The release workflow then signs
+   `media-sorterr.exe` with SHA-256 and a timestamp before packaging. Without
+   these secrets, Windows builds stay unsigned and SmartScreen warns until the
+   binary earns reputation (EV certificates are trusted immediately; OV
+   certificates build reputation over time).
+
+4. **Enable private vulnerability reporting**  
    Settings → Security → Advisories.
 
-4. Optionally protect `main` and require the CI check before merging.
+5. Optionally protect `main` and require the CI check before merging.
 
 ## Automatic merging
 
@@ -160,5 +168,5 @@ The repository is currently private. Before switching visibility:
 - Enable private vulnerability reporting and Dependabot alerts.
 - Add repository description, topics (`rust`, `self-hosted`, `photo-manager`,
   `media-organizer`, `axum`), and the README screenshot.
-- Check that badges resolve and the license is detected as MIT.
+- Check that badges resolve and the license is detected as GPL-3.0.
 - Keep `main` protected with CI required.

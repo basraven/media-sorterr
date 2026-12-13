@@ -50,6 +50,17 @@ settings: default workflow permissions = read, "Allow GitHub Actions to create a
 approve pull requests" = enabled. Without the secret, release PRs run with
 `GITHUB_TOKEN`: CI needs manual approval and artifacts require `workflow_dispatch`.
 
+Optional Windows signing uses `WINDOWS_CERTIFICATE` (base64 PFX) and
+`WINDOWS_CERTIFICATE_PASSWORD`. Without them the executable is unsigned and
+SmartScreen warns; do not "fix" that by disabling checks or shrinking the warning
+text — document it and use an Authenticode certificate.
+
+History rewrites and force-pushed tags are forbidden except on an explicit
+privacy/security request from the user. When doing one: preserve uncommitted work,
+remove the sensitive paths from every branch and tag, force-push `main` and the
+affected tags, and verify a fresh clone has no copies. Mention that GitHub may
+retain unreachable objects until Support purges cached views.
+
 ### Merge behavior
 
 `auto-merge.yml` runs on `workflow_run` after a successful `ci` run and merges only:
