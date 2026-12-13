@@ -53,13 +53,21 @@ folder that can be rolled back.
 
 ## Install
 
-The release archive is all you need: the web console, UI assets, and fonts are
-embedded. Unpack it, run it, and there is no config file to write first.
+Prebuilt releases are fully self-contained, so you can run one straight from the
+archive or install it on your `PATH` — same binary either way.
 
-### Standalone binary (Linux, macOS, Windows)
+| | Run standalone | Install |
+| --- | --- | --- |
+| Setup | Extract the release archive | One-line installer or `winget` |
+| Location | Wherever you unpacked it | User bin folder; Windows adds it to `PATH` |
+| Update | Replace the binary | Re-run the installer or `winget upgrade` |
+| Remove | Delete the binary | Uninstaller or `winget uninstall` |
+
+### Run standalone (Linux, macOS, Windows)
 
 Download the archive for your platform from
-[Releases](https://github.com/basraven/media-sorterr/releases/latest):
+[Releases](https://github.com/basraven/media-sorterr/releases/latest), verify it
+against `SHA256SUMS`, and extract it:
 
 | Platform | Target |
 | --- | --- |
@@ -72,35 +80,24 @@ Download the archive for your platform from
 ```bash
 tar -xzf media-sorterr-<version>-x86_64-unknown-linux-musl.tar.gz
 chmod +x media-sorterr
-./media-sorterr --help
+./media-sorterr serve
+# open http://127.0.0.1:8787
 ```
 
-On Windows, extract the `.zip` and run `media-sorterr.exe`. No installer or
-state directory is needed: without settings the binary uses `./landing` and
-`./archive` in the current directory. Point it elsewhere with environment
-variables:
+On Windows, extract the `.zip` and run `media-sorterr.exe serve`. No config file
+is needed: it uses `./landing` and `./archive` in the current directory until you
+pick folders in **Settings**. Settings and run records live under
+`<archive>/.media-sorterr/`.
 
-```bash
-MEDIA_SORTER_PATHS__LANDING_ZONE=/srv/incoming \
-MEDIA_SORTER_PATHS__ARCHIVE_ROOT=/srv/archive \
-./media-sorterr serve      # http://127.0.0.1:8787
-```
+macOS may quarantine downloaded binaries; if Gatekeeper blocks the first run,
+`xattr -d com.apple.quarantine ./media-sorterr`. Windows binaries are unsigned,
+so SmartScreen may warn — choose **More info → Run anyway** after verifying the
+checksum.
 
-In PowerShell, set the same values with `$env:MEDIA_SORTER_PATHS__LANDING_ZONE`
-and so on, then run `.\media-sorterr.exe serve`. The landing folder is created on
-first run; settings and run records live under `<archive>/.media-sorterr/`.
-Verify downloads against the `SHA256SUMS` file in each release. If Gatekeeper
-blocks the first run on macOS, clear the quarantine flag:
-`xattr -d com.apple.quarantine ./media-sorterr`.
+### Install
 
-> **Windows:** release binaries are unsigned by default, so SmartScreen may show
-> “unrecognized app”. Choose **More info → Run anyway** after verifying the
-> checksum. Maintainers can enable optional Authenticode signing with the
-> `WINDOWS_CERTIFICATE` and `WINDOWS_CERTIFICATE_PASSWORD` secrets.
-
-### One-line install
-
-Prefer a managed install that adds `media-sorterr` to your `PATH`?
+The installers place the binary in a user bin folder (`~/.local/bin` on
+Linux/macOS, `%LOCALAPPDATA%` on Windows):
 
 Windows (once the winget package review completes):
 
@@ -120,29 +117,11 @@ Linux and macOS:
 curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/install.sh | bash
 ```
 
-Both scripts verify `SHA256SUMS` before installing. Options, pinning, and
-uninstall instructions are in [docs/INSTALL.md](docs/INSTALL.md).
-
-### Uninstall
-
-Windows (PowerShell fallback install):
-
-```powershell
-irm https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.ps1 | iex
-```
-
-Linux and macOS:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.sh | bash
-```
-
-The uninstallers remove the binary and, on Windows, the user `PATH` entry added
-by the installer. If you installed with a custom destination, set the same
-`MEDIA_SORTER_INSTALL_DIR` / `PREFIX` you used. Winget and manual ZIP installs use
-the platform's normal removal (`winget uninstall mediasorterr.MediaSorterr`, or
-delete the extracted files). Your config file, archive, and run history are never
-deleted.
+Both scripts verify `SHA256SUMS`. See [docs/INSTALL.md](docs/INSTALL.md) for
+pinning, custom prefixes, and PATH setup. Uninstall with
+`winget uninstall mediasorterr.MediaSorterr`, the repo's `uninstall.ps1` /
+`uninstall.sh`, or by deleting the binary if you ran it standalone. Your config,
+archive, and run history are never touched.
 
 ### Container
 
