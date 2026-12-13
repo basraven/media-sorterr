@@ -107,8 +107,9 @@ pub async fn get_settings(State(state): State<Arc<AppState>>) -> Json<serde_json
     let config = state.config();
     Json(json!({
         "settings": media_sorterr_core::config::EditableSettings::from_config(&config),
-        "state_dir": config.paths.state_dir,
-        "startup_only": ["server.bind", "paths.state_dir", "auth", "logging"],
+        "archive_root": config.paths.archive_root,
+        "work_dir": config.work_dir(),
+        "startup_only": ["server.bind", "paths.archive_root", "paths.work_dir", "auth", "logging"],
     }))
 }
 
@@ -121,13 +122,15 @@ pub async fn put_settings(
     let current = state.config().as_ref().clone();
     let mut next = settings.apply_to(&current);
     next.normalize();
+    next.ensure_landing_zone()
+        .map_err(|err| ApiError::bad_request(format!("invalid settings: {err:#}")))?;
     next.validate()
         .map_err(|err| ApiError::bad_request(format!("invalid settings: {err:#}")))?;
     let next_engine = media_sorterr_media::build_engine(next.clone())
         .map_err(|err| ApiError::bad_request(format!("settings could not be applied: {err:#}")))?;
     let next_ntfy = crate::ntfy::NtfyClient::new(&next.notifications.ntfy)
         .map_err(|err| ApiError::bad_request(format!("notification settings: {err:#}")))?;
-    let settings_path = next.paths.state_dir.join("settings.override.toml");
+    let settings_path = next.settings_path();
     media_sorterr_core::config::EditableSettings::from_config(&next)
         .save(&settings_path)
         .map_err(|err| ApiError::internal(format!("save settings: {err:#}")))?;
@@ -478,9 +481,9 @@ pub async fn execute_plan(
             plan.status
         )));
     }
-    if state.engine().state.ledger_exists(&batch_id) {
+    if state.engine().state.run_exists(&batch_id) {
         return Err(ApiError::conflict(
-            "this batch already has a ledger; roll it back instead of executing twice",
+            "this batch already has a run record; roll it back instead of executing twice",
         ));
     }
     let job = state.jobs.create("execute", Some(&batch_id));
@@ -505,7 +508,7 @@ pub async fn execute_plan(
             )
             .await;
         match result {
-            Ok(ledger) => {
+            Ok(run) => {
                 state_task.jobs.succeed(&job_id, Some(batch.clone()));
                 let link = plan_link(&state_task, &batch);
                 if state_task
@@ -525,13 +528,12 @@ pub async fn execute_plan(
                             &format!(
                                 "{}: {:?}, {} item(s), {} failure(s)",
                                 batch,
-                                ledger.status,
-                                ledger.items.len(),
-                                ledger
-                                    .items
+                                run.status,
+                                run.items.len(),
+                                run.items
                                     .iter()
                                     .filter(|i| i.status
-                                        == media_sorterr_core::types::LedgerItemStatus::Failed)
+                                        == media_sorterr_core::types::RunItemStatus::Failed)
                                     .count()
                             ),
                             link.as_deref(),
@@ -560,26 +562,23 @@ pub async fn execute_plan(
 }
 
 // ---------------------------------------------------------------------------
-// Ledgers / rollback
+// Run records / history
 // ---------------------------------------------------------------------------
 
-pub async fn list_ledgers(
-    State(state): State<Arc<AppState>>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let ledgers = state.engine().state.list_ledgers()?;
-    Ok(Json(json!({"ledgers": ledgers})))
+pub async fn list_runs(State(state): State<Arc<AppState>>) -> ApiResult<Json<serde_json::Value>> {
+    let runs = state.engine().state.list_runs()?;
+    Ok(Json(json!({"runs": runs})))
 }
 
-pub async fn get_ledger(
+pub async fn get_run(
     State(state): State<Arc<AppState>>,
     AxumPath(batch_id): AxumPath<String>,
-) -> ApiResult<Json<media_sorterr_core::types::Ledger>> {
-    let ledger = state
-        .engine()
-        .state
-        .load_ledger(&batch_id)
-        .map_err(|err| ApiError::not_found(format!("ledger {batch_id} not found: {err:#}")))?;
-    Ok(Json(ledger))
+) -> ApiResult<Json<media_sorterr_core::types::RunRecord>> {
+    let run =
+        state.engine().state.load_run(&batch_id).map_err(|err| {
+            ApiError::not_found(format!("run record {batch_id} not found: {err:#}"))
+        })?;
+    Ok(Json(run))
 }
 
 pub async fn rollback_batch(
@@ -589,8 +588,8 @@ pub async fn rollback_batch(
     state
         .engine()
         .state
-        .load_ledger(&batch_id)
-        .map_err(|err| ApiError::not_found(format!("ledger {batch_id} not found: {err:#}")))?;
+        .load_run(&batch_id)
+        .map_err(|err| ApiError::not_found(format!("run record {batch_id} not found: {err:#}")))?;
     let job = state.jobs.create("rollback", Some(&batch_id));
     let job_id = job.id.clone();
     let cancel = state.jobs.token(&job_id).unwrap_or_default();
@@ -609,7 +608,7 @@ pub async fn rollback_batch(
             )
             .await;
         match result {
-            Ok(ledger) => {
+            Ok(run) => {
                 state_task.jobs.succeed(&job_id, Some(batch.clone()));
                 if state_task
                     .config()
@@ -621,7 +620,7 @@ pub async fn rollback_batch(
                         .ntfy()
                         .job_complete(
                             "batch rollback",
-                            &format!("{}: {:?}", batch, ledger.status),
+                            &format!("{}: {:?}", batch, run.status),
                             plan_link(&state_task, &batch).as_deref(),
                         )
                         .await;

@@ -18,16 +18,16 @@ does not provide a multi-tenant user model.
 * Put secrets in environment variables, never TOML. The config stores env-var
   *names* only; `/api/config` redacts them.
 * `/api/settings` is authenticated and changes operational behavior immediately.
-  Bind address, `state_dir`, auth mode, and logging are excluded and remain
+  Bind address, `archive_root`, `work_dir`, auth mode, and logging are excluded and remain
   startup/security-managed. UI settings are persisted to
-  `<state_dir>/settings.override.toml` with the same restrictive directory
-  permissions as plans/ledgers.
+  `<archive>/.media-sorterr/settings.toml` with the same restrictive directory
+  permissions as run records.
 
 ## Data safety
 
-* Commit 1 analysis opens sources read-only. It writes only plans/observations
-  under `state_dir`.
-* Commit 2 requires plan status `approved`, refuses an existing ledger, and
+* Commit 1 analysis opens sources read-only. It writes only plans and observations
+  under the disposable work directory.
+* Commit 2 requires plan status `approved`, refuses an existing run record, and
   re-hashes every source immediately before transfer. A changed source fails the
   item.
 * Copy uses a temporary sibling, fsync, hash verification, and a final
@@ -37,9 +37,9 @@ does not provide a multi-tenant user model.
   implemented.
 * Archive dedup only moves approved duplicates into a quarantine directory inside
   the archive. It never deletes. Deletion is intentionally left to the operator.
-* Ledgers record source/destination paths and SHA-256 values and are updated
+* Run records store source/destination paths and SHA-256 values and are updated
   atomically after each item. Rollback verifies hashes before deleting or
-  restoring. XMP sidecars are ledgered and removed/restored with the media.
+  restoring. XMP sidecars are recorded and removed/restored with the media.
 * JSON writes use temp file + fsync + rename (Windows uses a replace fallback).
 
 ## Path confinement
@@ -69,10 +69,11 @@ does not provide a multi-tenant user model.
 
 ## Operational recommendations
 
-* Run as a dedicated user; keep `state_dir` permissions restrictive (ledgers and
-  plans contain filesystem paths).
-* Back up `state_dir` and the archive index/ledgers separately from media.
+* Run as a dedicated user; keep the work directory and `<archive>/.media-sorterr/`
+  permissions restrictive (run records and plans contain filesystem paths).
+* Back up `<archive>/.media-sorterr/` with the archive; the index is a rebuildable
+  cache in the work directory.
 * Inspect quarantine before purging it; rollback is available only while the
-  ledger exists.
+  run record exists.
 * Video perceptual dedup is not enabled in this build (exact hash only), and
   HEIC/RAW metadata may be incomplete without the optional FFmpeg path.

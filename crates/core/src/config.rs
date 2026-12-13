@@ -7,8 +7,14 @@ use anyhow::{bail, Context};
 use figment::providers::{Env, Format, Serialized, Toml};
 use figment::Figment;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::pathfmt;
+
+/// App-owned metadata directory inside `archive_root`. Hidden so archive scans,
+/// label learning, and the file browser skip it; path templates are prevented
+/// from writing into it.
+pub const ARCHIVE_METADATA_DIR: &str = ".media-sorterr";
 
 /// Fully-resolved application configuration. Missing TOML keys fall back to the
 /// defaults implemented here; environment variables override the TOML file.
@@ -37,6 +43,62 @@ impl Config {
     /// environment variables. `MEDIA_SORTER_CONFIG` selects the file when no
     /// explicit path is passed. A missing default `./media-sorterr.toml` is fine.
     pub fn load(explicit_path: Option<&Path>) -> anyhow::Result<Self> {
+        let config = Self::load_raw(explicit_path)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Load configuration for the web console. Unlike [`Config::load`], a
+    /// missing landing zone is created first, so a fresh install can start
+    /// `serve` and choose real folders in Settings without hitting a validation
+    /// error before the UI is reachable.
+    pub fn load_for_serve(explicit_path: Option<&Path>) -> anyhow::Result<Self> {
+        let config = Self::load_raw(explicit_path)?;
+        config.ensure_landing_zone()?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Create `paths.landing_zone` when it is missing. `serve` calls this on
+    /// startup and the settings API calls it before validating a new path.
+    pub fn ensure_landing_zone(&self) -> anyhow::Result<()> {
+        let landing = &self.paths.landing_zone;
+        if landing.as_os_str().is_empty() || landing.exists() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(landing).with_context(|| {
+            format!(
+                "create landing zone {} (set paths.landing_zone to an existing folder, or create it)",
+                landing.display()
+            )
+        })?;
+        tracing::info!(path = %landing.display(), "created landing zone");
+        Ok(())
+    }
+
+    /// Disposable working area for plans and caches. `paths.work_dir` overrides
+    /// the default per-archive folder under the OS temp directory. Losing this
+    /// directory only costs a re-scan or re-fetch; it is never the source of
+    /// truth for your media.
+    pub fn work_dir(&self) -> PathBuf {
+        self.paths
+            .work_dir
+            .clone()
+            .unwrap_or_else(|| default_work_dir(&self.paths.archive_root))
+    }
+
+    /// Durable metadata owned by the archive: run records and UI settings.
+    /// Hidden so archive scans, label learning, and the file browser skip it.
+    pub fn archive_metadata_dir(&self) -> PathBuf {
+        self.paths.archive_root.join(ARCHIVE_METADATA_DIR)
+    }
+
+    /// UI-saved settings file, stored with the archive.
+    pub fn settings_path(&self) -> PathBuf {
+        self.archive_metadata_dir().join("settings.toml")
+    }
+
+    fn load_raw(explicit_path: Option<&Path>) -> anyhow::Result<Self> {
         let path = explicit_path
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os("MEDIA_SORTER_CONFIG").map(PathBuf::from))
@@ -60,7 +122,7 @@ impl Config {
         })?;
         config.normalize();
         let settings_path = settings_override_path(&config);
-        if settings_path.is_file() {
+        if !config.paths.archive_root.as_os_str().is_empty() && settings_path.is_file() {
             match EditableSettings::load(&settings_path) {
                 Ok(settings) => {
                     config = settings.apply_to(&config);
@@ -76,7 +138,6 @@ impl Config {
                 }
             }
         }
-        config.validate()?;
         Ok(config)
     }
 
@@ -96,12 +157,11 @@ impl Config {
         if self.paths.archive_root.as_os_str().is_empty() {
             bail!("paths.archive_root must be set");
         }
-        if self.paths.state_dir.as_os_str().is_empty() {
-            bail!("paths.state_dir must be set");
-        }
         if !self.paths.landing_zone.is_dir() {
             bail!(
-                "paths.landing_zone does not exist or is not a directory: {}",
+                "paths.landing_zone does not exist or is not a directory: {}\n\
+                 help: create it, set paths.landing_zone in media-sorterr.toml, \
+                 or run `media-sorterr serve` to configure it in the web console",
                 self.paths.landing_zone.display()
             );
         }
@@ -213,7 +273,7 @@ impl Config {
 
         let landing = absolute_lexical(&self.paths.landing_zone)?;
         let archive = absolute_lexical(&self.paths.archive_root)?;
-        let state = absolute_lexical(&self.paths.state_dir)?;
+        let work = absolute_lexical(&self.work_dir())?;
         if archive == landing || archive.starts_with(&landing) || landing.starts_with(&archive) {
             bail!(
                 "paths.archive_root must not overlap paths.landing_zone ({} vs {})",
@@ -221,17 +281,17 @@ impl Config {
                 landing.display()
             );
         }
-        if state.starts_with(&landing) {
+        if work.starts_with(&landing) {
             bail!(
-                "paths.state_dir must not live inside the landing zone (it would be scanned): {}",
-                state.display()
+                "paths.work_dir must not live inside the landing zone: {}",
+                work.display()
             );
         }
-        if state.starts_with(&archive) {
-            tracing::warn!(
-                state_dir = %state.display(),
-                archive_root = %archive.display(),
-                "state_dir is inside archive_root; this is allowed but keep backups separate"
+        if work.starts_with(&archive) || archive.starts_with(&work) {
+            bail!(
+                "paths.work_dir must not overlap paths.archive_root ({} vs {})",
+                work.display(),
+                archive.display()
             );
         }
 
@@ -309,8 +369,9 @@ impl Config {
 }
 
 /// Editable subset persisted by the Web GUI at
-/// `<state_dir>/settings.override.toml`. It deliberately excludes server bind,
-/// state_dir, auth, and logging, which are startup/security-managed.
+/// `<archive>/.media-sorterr/settings.toml`. It deliberately excludes server
+/// bind, archive_root, work_dir, auth, and logging, which are
+/// startup/security-managed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditableSettings {
@@ -332,7 +393,6 @@ pub struct EditableSettings {
 #[serde(default)]
 pub struct EditablePaths {
     pub landing_zone: PathBuf,
-    pub archive_root: PathBuf,
     pub create_archive_root: bool,
 }
 
@@ -341,7 +401,6 @@ impl Default for EditablePaths {
         let paths = PathsConfig::default();
         Self {
             landing_zone: paths.landing_zone,
-            archive_root: paths.archive_root,
             create_archive_root: paths.create_archive_root,
         }
     }
@@ -358,7 +417,6 @@ impl EditableSettings {
         Self {
             paths: EditablePaths {
                 landing_zone: config.paths.landing_zone.clone(),
-                archive_root: config.paths.archive_root.clone(),
                 create_archive_root: config.paths.create_archive_root,
             },
             scan: config.scan.clone(),
@@ -376,11 +434,10 @@ impl EditableSettings {
     }
 
     /// Apply editable sections onto a base config while preserving startup-only
-    /// settings such as state_dir, bind address, auth, and logging.
+    /// settings such as archive_root, work_dir, bind address, auth, and logging.
     pub fn apply_to(&self, base: &Config) -> Config {
         let mut config = base.clone();
         config.paths.landing_zone = self.paths.landing_zone.clone();
-        config.paths.archive_root = self.paths.archive_root.clone();
         config.paths.create_archive_root = self.paths.create_archive_root;
         config.scan = self.scan.clone();
         config.clustering = self.clustering.clone();
@@ -410,7 +467,17 @@ impl EditableSettings {
 }
 
 fn settings_override_path(config: &Config) -> PathBuf {
-    config.paths.state_dir.join("settings.override.toml")
+    config.settings_path()
+}
+
+fn default_work_dir(archive_root: &Path) -> PathBuf {
+    let absolute = std::path::absolute(archive_root).unwrap_or_else(|_| archive_root.to_path_buf());
+    let mut hasher = Sha256::new();
+    hasher.update(absolute.as_os_str().as_encoded_bytes());
+    let digest = hex::encode(hasher.finalize());
+    std::env::temp_dir()
+        .join("media-sorterr")
+        .join(&digest[..12])
 }
 
 fn normalize_extensions(list: &[String]) -> Vec<String> {
@@ -453,7 +520,10 @@ impl Default for ServerConfig {
 pub struct PathsConfig {
     pub landing_zone: PathBuf,
     pub archive_root: PathBuf,
-    pub state_dir: PathBuf,
+    /// Disposable scratch directory for plans and caches. Defaults to a
+    /// per-archive folder under the OS temp directory. The old `state_dir` key
+    /// is ignored; durable data lives with the archive.
+    pub work_dir: Option<PathBuf>,
     pub create_archive_root: bool,
 }
 
@@ -462,7 +532,7 @@ impl Default for PathsConfig {
         Self {
             landing_zone: PathBuf::from("./landing"),
             archive_root: PathBuf::from("./archive"),
-            state_dir: PathBuf::from("./state"),
+            work_dir: None,
             create_archive_root: true,
         }
     }
@@ -1135,12 +1205,50 @@ mod tests {
         config.paths.landing_zone = dir.path().join("landing");
         std::fs::create_dir_all(&config.paths.landing_zone).unwrap();
         config.paths.archive_root = dir.path().join("archive");
-        config.paths.state_dir = dir.path().join("state");
+        config.paths.work_dir = Some(dir.path().join("work"));
         assert!(config.validate().is_ok());
 
         config.scan.extension_filter = ExtensionFilter::Include;
         config.scan.include_extensions.clear();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn ensure_landing_zone_creates_missing_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.paths.landing_zone = dir.path().join("landing");
+        config.paths.archive_root = dir.path().join("archive");
+        config.paths.work_dir = Some(dir.path().join("work"));
+
+        assert!(!config.paths.landing_zone.exists());
+        assert!(config.validate().is_err());
+
+        config.ensure_landing_zone().unwrap();
+        assert!(config.paths.landing_zone.is_dir());
+        assert!(config.validate().is_ok());
+
+        // Existing directories are left alone.
+        config.ensure_landing_zone().unwrap();
+        assert!(config.paths.landing_zone.is_dir());
+    }
+
+    #[test]
+    fn work_dir_defaults_to_temp_per_archive() {
+        let mut config = Config::default();
+        config.paths.archive_root = PathBuf::from("/photos/archive");
+        let default = config.work_dir();
+        assert!(default.starts_with(std::env::temp_dir()));
+        assert_eq!(default, config.work_dir());
+
+        config.paths.work_dir = Some(PathBuf::from("/scratch/media-sorterr"));
+        assert_eq!(config.work_dir(), PathBuf::from("/scratch/media-sorterr"));
+        assert_eq!(
+            config.settings_path(),
+            PathBuf::from("/photos/archive")
+                .join(ARCHIVE_METADATA_DIR)
+                .join("settings.toml")
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //!
 //! This crate has no HTTP or UI dependencies. Safety invariants live here:
 //! read-only analysis, the approval gate, root-confined path building, atomic
-//! state, verified transfers, and rollback ledgers.
+//! state, verified transfers, and rollback records.
 
 pub mod archive;
 pub mod archive_learning;

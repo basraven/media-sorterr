@@ -11,8 +11,8 @@ use media_sorterr_core::traits::{
     Geocoder, InferenceBackend, MediaProbe, ProbeResult, VisualInput, VisualResult,
 };
 use media_sorterr_core::types::{
-    Decision, GeoPoint, LedgerItemStatus, LedgerStatus, MediaKind, MediaMetadata, Place, PlanKind,
-    PlanStatus, TransferMode, ValueSource,
+    Decision, GeoPoint, MediaKind, MediaMetadata, Place, PlanKind, PlanStatus, RunItemStatus,
+    RunStatus, TransferMode, ValueSource,
 };
 use media_sorterr_core::CancelToken;
 
@@ -185,7 +185,7 @@ fn test_config(root: &Path) -> Config {
     let mut config = Config::default();
     config.paths.landing_zone = root.join("landing");
     config.paths.archive_root = root.join("archive");
-    config.paths.state_dir = root.join("state");
+    config.paths.work_dir = Some(root.join("work"));
     config.scan.settle_window_secs = 0;
     config.scan.settle_max_wait_secs = 0;
     config.scan.include_extensions = vec!["jpg".into()];
@@ -262,7 +262,7 @@ async fn cancelled_analysis_writes_nothing() {
 }
 
 #[tokio::test]
-async fn cancelled_execution_keeps_partial_ledger() {
+async fn cancelled_execution_keeps_partial_run() {
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path());
     std::fs::create_dir_all(&config.paths.landing_zone).unwrap();
@@ -311,28 +311,25 @@ async fn cancelled_execution_keeps_partial_ledger() {
         "unexpected error: {error:#}"
     );
 
-    let ledger = engine.state.load_ledger(&plan.batch_id).unwrap();
-    assert_eq!(ledger.status, LedgerStatus::PartiallyCompleted);
-    let done = ledger
+    let run = engine.state.load_run(&plan.batch_id).unwrap();
+    assert_eq!(run.status, RunStatus::PartiallyCompleted);
+    let done = run
         .items
         .iter()
         .filter(|i| {
             matches!(
                 i.status,
-                LedgerItemStatus::Copied | LedgerItemStatus::Moved | LedgerItemStatus::Verified
+                RunItemStatus::Copied | RunItemStatus::Moved | RunItemStatus::Verified
             )
         })
         .count();
     assert_eq!(done, 2);
-    assert!(ledger
-        .items
-        .iter()
-        .any(|i| i.status == LedgerItemStatus::Pending));
+    assert!(run.items.iter().any(|i| i.status == RunItemStatus::Pending));
     // Rollback must still work for the partial batch.
     let rolled_back = engine.rollback(&plan.batch_id, |_| {}).await.unwrap();
     assert!(matches!(
         rolled_back.status,
-        LedgerStatus::RolledBack | LedgerStatus::PartiallyRolledBack
+        RunStatus::RolledBack | RunStatus::PartiallyRolledBack
     ));
 }
 
@@ -444,15 +441,12 @@ async fn landing_copy_plan_approval_execute_and_rollback() {
     engine.approve_plan(&mut plan, Some("test")).unwrap();
     assert_eq!(plan.status, PlanStatus::Approved);
 
-    let ledger = engine
+    let run = engine
         .execute(&plan.batch_id, None, false, |_| {})
         .await
         .unwrap();
-    assert_eq!(
-        ledger.status,
-        media_sorterr_core::types::LedgerStatus::Completed
-    );
-    assert_eq!(ledger.items.len(), 2);
+    assert_eq!(run.status, media_sorterr_core::types::RunStatus::Completed);
+    assert_eq!(run.items.len(), 2);
     let archived: Vec<PathBuf> = walk_files(&config.paths.archive_root);
     assert_eq!(archived.len(), 2);
     let sources: Vec<PathBuf> = walk_files(&config.paths.landing_zone);
@@ -462,11 +456,8 @@ async fn landing_copy_plan_approval_execute_and_rollback() {
         "copy mode must leave all sources in place"
     );
 
-    let ledger = engine.rollback(&plan.batch_id, |_| {}).await.unwrap();
-    assert_eq!(
-        ledger.status,
-        media_sorterr_core::types::LedgerStatus::RolledBack
-    );
+    let run = engine.rollback(&plan.batch_id, |_| {}).await.unwrap();
+    assert_eq!(run.status, media_sorterr_core::types::RunStatus::RolledBack);
     assert!(walk_files(&config.paths.archive_root).is_empty());
     assert_eq!(walk_files(&config.paths.landing_zone).len(), 3);
 }
@@ -488,14 +479,11 @@ async fn move_execution_removes_source_and_rollback_restores_it() {
         .patch_item(&mut plan, &item_id, Some(Decision::Approved), None, None)
         .unwrap();
     engine.approve_plan(&mut plan, Some("test")).unwrap();
-    let ledger = engine
+    let run = engine
         .execute(&plan.batch_id, Some(TransferMode::Move), false, |_| {})
         .await
         .unwrap();
-    assert_eq!(
-        ledger.status,
-        media_sorterr_core::types::LedgerStatus::Completed
-    );
+    assert_eq!(run.status, media_sorterr_core::types::RunStatus::Completed);
     assert!(!config
         .paths
         .landing_zone
@@ -523,6 +511,14 @@ async fn archive_dedup_quarantines_duplicate_and_rolls_back() {
     write(&keeper, b"same-bytes");
     write(&duplicate, b"same-bytes");
     write(&config.paths.archive_root.join("sub/unique.jpg"), b"unique");
+    write(
+        &config
+            .paths
+            .archive_root
+            .join(media_sorterr_core::config::ARCHIVE_METADATA_DIR)
+            .join("runs/old-batch.json"),
+        b"{}",
+    );
 
     let engine = engine(&config);
     let plan = engine.analyze_archive(|_| {}).await.unwrap();
@@ -547,14 +543,11 @@ async fn archive_dedup_quarantines_duplicate_and_rolls_back() {
         .patch_item(&mut plan, &item.id, Some(Decision::Approved), None, None)
         .unwrap();
     engine.approve_plan(&mut plan, Some("test")).unwrap();
-    let ledger = engine
+    let run = engine
         .execute(&plan.batch_id, None, false, |_| {})
         .await
         .unwrap();
-    assert_eq!(
-        ledger.status,
-        media_sorterr_core::types::LedgerStatus::Completed
-    );
+    assert_eq!(run.status, media_sorterr_core::types::RunStatus::Completed);
     assert!(keeper.exists());
     assert!(!duplicate.exists());
     assert!(item.target_path.exists());
@@ -583,11 +576,11 @@ async fn move_sidecar_is_restored_with_media() {
         .patch_item(&mut plan, &item_id, Some(Decision::Approved), None, None)
         .unwrap();
     engine.approve_plan(&mut plan, Some("test")).unwrap();
-    let ledger = engine
+    let run = engine
         .execute(&plan.batch_id, Some(TransferMode::Move), false, |_| {})
         .await
         .unwrap();
-    let sidecar = ledger.items[0]
+    let sidecar = run.items[0]
         .sidecar_path
         .clone()
         .expect("sidecar path recorded");
@@ -601,7 +594,7 @@ async fn move_sidecar_is_restored_with_media() {
 }
 
 #[tokio::test]
-async fn sidecar_writeback_is_ledgered_and_rolled_back() {
+async fn sidecar_writeback_is_recorded_and_rolled_back() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = test_config(dir.path());
     std::fs::create_dir_all(&config.paths.landing_zone).unwrap();
@@ -620,11 +613,11 @@ async fn sidecar_writeback_is_ledgered_and_rolled_back() {
         .patch_item(&mut plan, &item_id, Some(Decision::Approved), None, None)
         .unwrap();
     engine.approve_plan(&mut plan, Some("test")).unwrap();
-    let ledger = engine
+    let run = engine
         .execute(&plan.batch_id, None, false, |_| {})
         .await
         .unwrap();
-    let entry = &ledger.items[0];
+    let entry = &run.items[0];
     let sidecar = entry.sidecar_path.clone().expect("sidecar path recorded");
     assert!(sidecar.exists());
     let xml = std::fs::read_to_string(&sidecar).unwrap();
@@ -642,6 +635,10 @@ fn walk_files(root: &Path) -> Vec<PathBuf> {
     }
     walkdir::WalkDir::new(root)
         .into_iter()
+        .filter_entry(|e| {
+            e.depth() == 0
+                || e.file_name().to_str() != Some(media_sorterr_core::config::ARCHIVE_METADATA_DIR)
+        })
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
         .map(|e| e.path().to_path_buf())

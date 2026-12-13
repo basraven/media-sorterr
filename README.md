@@ -21,7 +21,7 @@ the work into two commits:
    writing.
 2. **Review and approve** — accept, deny, or correct anything in the web console.
 3. **Execute** — only approved plans run. Every source is re-hashed first, every
-   transfer is verified, and a rollback ledger is written per batch.
+   transfer is verified, and a run record is written per batch.
 
 Nothing is deleted. Archive cleanup moves duplicate files into a quarantine
 folder that can be rolled back.
@@ -47,10 +47,10 @@ folder that can be rolled back.
   (SHA-256, optional perceptual dHash), with keeper policies.
 - **Archive dedup** that moves extras to quarantine instead of deleting them.
 - **Reversible transfers** with `EXDEV` copy → verify → delete fallback and
-  per-item ledgers.
+  per-item run records.
 - **Embedded admin console** with contact-sheet previews, bulk approve/deny,
   command palette, mobile layout, live jobs, and **cancellable runs**.
-- **Editable settings** in the browser, saved to `state_dir/settings.override.toml`
+- **Editable settings** in the browser, saved to `<archive>/.media-sorterr/settings.toml`
   and applied to new jobs without a restart.
 - **Optional** Authentik forward-auth, ntfy notifications, Nominatim geocoding,
   and remote inference. All are off or local by default.
@@ -101,7 +101,7 @@ The uninstallers remove the binary and, on Windows, the user `PATH` entry added
 by the installer. If you installed with a custom destination, set the same
 `MEDIA_SORTER_INSTALL_DIR` / `PREFIX` you used. Winget and manual ZIP installs use
 the platform's normal removal (`winget uninstall mediasorterr.MediaSorterr`, or
-delete the extracted files). Your config file and state directory are never
+delete the extracted files). Your config file, archive, and run history are never
 deleted.
 
 ### Prebuilt binaries
@@ -141,7 +141,6 @@ docker run --rm -p 8888:8787 \
   -v "$PWD/config:/config:ro" \
   -v /srv/incoming:/incoming \
   -v /srv/archive:/archive \
-  -v media-sorterr-state:/state \
   -e MEDIA_SORTER_CONFIG=/config/docker.toml \
   ghcr.io/basraven/media-sorterr:latest
 ```
@@ -163,8 +162,19 @@ cargo build --release
 ## Quick start
 
 ```bash
+media-sorterr serve
+# creates ./landing if needed, then serves http://127.0.0.1:8787
+```
+
+Without a config file the app uses `./landing` and `./archive` in the current
+directory. Plans and caches go to a disposable per-archive folder under the OS
+temp directory; run records and UI settings are written to
+`<archive>/.media-sorterr/`. Pick real folders in **Settings** once the console
+is open, or start from the sample config:
+
+```bash
 cp config/example.toml media-sorterr.toml
-# edit paths.landing_zone, paths.archive_root, paths.state_dir
+# edit paths.landing_zone and paths.archive_root
 
 media-sorterr --config media-sorterr.toml serve
 # open http://127.0.0.1:8787
@@ -174,7 +184,7 @@ media-sorterr --config media-sorterr.toml serve
 2. Review clusters and items. Edit captions, times, places, and destination paths
    where the app guessed wrong.
 3. **Approve plan**, then **Execute approved** (copy by default).
-4. Inspect the ledger. Anything can be rolled back.
+4. Inspect the run record. Anything can be rolled back.
 
 The bundled fixtures let you try the full loop without touching real photos:
 
@@ -189,7 +199,7 @@ copies into `.local/archive`.
 
 ![Review queue](docs/assets/review.png)
 
-- Overview, review queue, jobs, ledgers, and settings.
+- Overview, review queue, jobs, history, and settings.
 - Contact-sheet previews reuse the preview API; no thumbnail pipeline to run.
 - Per-cluster and per-item decisions, bulk approve/deny, and filters for
   low-confidence, duplicates, and inferred values.
@@ -197,25 +207,25 @@ copies into `.local/archive`.
 - Settings editor covering folders, import rules, grouping, transfers, dedupe,
   archive cleanup, inference, geocoding, sidecar metadata, and notifications.
 - Keyboard: `/` focus search, `Ctrl/Cmd+K` command palette, `Ctrl/Cmd+B` sidebar,
-  `g` then `o/r/j/l/s` for sections, `Esc` closes overlays.
+  `g` then `o/r/j/h/s` for sections, `Esc` closes overlays.
 
 ## Safety model
 
 **Commit 1 — analyze (read-only)**
 : Scan and settle, probe metadata, hash, cluster, infer, geocode, dedupe, and
-resolve target paths. Persist `state/plans/<batch>.json`. Nothing is written to
+resolve target paths. Persist the draft plan under the disposable work directory. Nothing is written to
 the landing zone or archive.
 
 **Review**
 : Approve, deny, or edit every item. Approval requires every item to be decided.
 
 **Commit 2 — execute (approved only)**
-: Refuse unless the plan is `approved` and no ledger exists. Re-hash each source,
+: Refuse unless the plan is `approved` and no run record exists. Re-hash each source,
 copy to a sibling temp file, fsync, verify, atomic rename. Moves fall back to
-copy → verify → delete on `EXDEV`. Write the ledger atomically after each file.
+copy → verify → delete on `EXDEV`. Write the run record atomically after each file.
 
 **Rollback**
-: Hash-verified restore from the ledger. Archive dedup rollback moves files back
+: Hash-verified restore from the run record. Archive dedup rollback moves files back
 out of quarantine.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full data flow and
@@ -227,8 +237,8 @@ The canonical reference is [`config/example.toml`](config/example.toml); the
 plain-English guide is [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 Most operational settings can also be changed live in **Settings** and are saved
-to `<state_dir>/settings.override.toml`. `server.bind`, `paths.state_dir`,
-`auth`, and `logging` stay startup-managed for safety.
+to `<archive>/.media-sorterr/settings.toml`. `server.bind`, `paths.archive_root`,
+`paths.work_dir`, `auth`, and `logging` stay startup-managed for safety.
 
 Environment overrides use `MEDIA_SORTER_<SECTION>__<KEY>`:
 

@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{bail, Context};
 use chrono::NaiveDateTime;
 
-use crate::config::CollisionPolicy;
+use crate::config::{CollisionPolicy, ARCHIVE_METADATA_DIR};
 
 const MAX_FILENAME_EXT_LEN: usize = 16;
 
@@ -125,9 +125,12 @@ pub fn render_folder(
     let rendered = substitute(template, ctx)?;
     let mut path = PathBuf::new();
     for segment in rendered.split(['/', '\\']) {
-        let segment = sanitize_component(segment, max_segment_len);
+        let mut segment = sanitize_component(segment, max_segment_len);
         if segment.is_empty() || segment == "." || segment == ".." {
             continue;
+        }
+        if segment.eq_ignore_ascii_case(ARCHIVE_METADATA_DIR) {
+            segment = format!("_{segment}");
         }
         path.push(segment);
     }
@@ -343,6 +346,18 @@ pub fn sanitize_relative_dir(input: &str, max_segment_len: usize) -> String {
         }
         parts.push(sanitize_component(segment, max_segment_len));
     }
+    // The archive owns `.media-sorterr/`. Quarantine is the one allowed media
+    // destination inside it; everything else (run records, settings, caches)
+    // must not be reachable through a target_dir override.
+    if parts
+        .first()
+        .is_some_and(|p| p.eq_ignore_ascii_case(ARCHIVE_METADATA_DIR))
+        && !parts
+            .get(1)
+            .is_some_and(|p| p.eq_ignore_ascii_case("quarantine"))
+    {
+        parts[0] = format!("_{}", parts[0]);
+    }
     if parts.is_empty() {
         "unsorted".to_string()
     } else {
@@ -484,6 +499,20 @@ mod tests {
     fn default_folder_renders() {
         let p = render_folder("{year}/{month}-{activity}", &ctx(), 120).unwrap();
         assert_eq!(p, PathBuf::from("2026/06-nature-outing"));
+    }
+
+    #[test]
+    fn archive_metadata_dir_is_reserved() {
+        assert_eq!(
+            sanitize_relative_dir(".media-sorterr/runs", 120),
+            "_.media-sorterr/runs"
+        );
+        assert_eq!(
+            sanitize_relative_dir(".media-sorterr/quarantine/batch-1", 120),
+            ".media-sorterr/quarantine/batch-1"
+        );
+        let p = render_folder(".media-sorterr/{year}", &ctx(), 120).unwrap();
+        assert_eq!(p, PathBuf::from("_.media-sorterr/2026"));
     }
 
     #[test]

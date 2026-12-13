@@ -9,8 +9,8 @@ const state = {
   plan: null,
   selectedBatch: null,
   jobs: [],
-  ledgers: [],
-  ledger: null,
+  runs: [],
+  run: null,
   settings: null,
   settingsMeta: null,
   settingsLoading: false,
@@ -39,7 +39,7 @@ const VIEWS = {
   overview: { title: "Overview", sub: "Operational snapshot of the review queue, jobs, and media paths.", placeholder: "Search plans, activity, paths…" },
   review: { title: "Review queue", sub: "Approve, deny, or correct inferred metadata before anything moves.", placeholder: "Search files, activity, target paths…" },
   jobs: { title: "Jobs", sub: "Long-running scans, executions, and rollbacks.", placeholder: "Search jobs, stages, errors…" },
-  ledgers: { title: "Ledgers", sub: "Transfer audit records and reversible batch history.", placeholder: "Search batch ids, paths, checksums…" },
+  history: { title: "History", sub: "Transfer audit records and reversible batch history.", placeholder: "Search batch ids, paths, checksums…" },
   system: { title: "Settings", sub: "Edit service, storage, analysis, and notification behavior.", placeholder: "Search settings…" },
 };
 
@@ -71,7 +71,7 @@ const ICONS = {
   overview: '<rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/>',
   review: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
   jobs: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-  ledgers: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  history: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
   system: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   scan: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
@@ -219,7 +219,7 @@ async function init() {
   }
 
   setInterval(pollJobs, 1500);
-  setInterval(refreshLedgers, 15000);
+  setInterval(refreshHistory, 15000);
   window.addEventListener("resize", () => {
     if (!isMobile()) {
       $("app").classList.remove("sidebar-open");
@@ -294,7 +294,7 @@ function bindChrome() {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       renderPlanList();
-      if (state.view === "review" || state.view === "overview" || state.view === "jobs" || state.view === "ledgers") renderCurrentView();
+      if (state.view === "review" || state.view === "overview" || state.view === "jobs" || state.view === "history") renderCurrentView();
     }, 120);
   });
   $("global-search").addEventListener("keydown", (event) => {
@@ -365,7 +365,7 @@ function bindKeyboard() {
       return;
     }
     if (state.palette.seq === "g") {
-      const map = { o: "overview", r: "review", j: "jobs", l: "ledgers", s: "system" };
+      const map = { o: "overview", r: "review", j: "jobs", h: "history", s: "system" };
       const target = map[event.key.toLowerCase()];
       state.palette.seq = "";
       if (target) { event.preventDefault(); setView(target); }
@@ -400,7 +400,7 @@ function renderCurrentView() {
   if (state.view === "overview") renderOverview();
   else if (state.view === "review") renderReview();
   else if (state.view === "jobs") renderJobs();
-  else if (state.view === "ledgers") renderLedgers();
+  else if (state.view === "history") renderHistory();
   else if (state.view === "system") renderSystem();
 }
 
@@ -409,7 +409,7 @@ function renderCurrentView() {
 /* ------------------------------------------------------------------ */
 
 async function refreshAll() {
-  await Promise.allSettled([loadPlans(), loadJobs(), refreshLedgers(), loadSettings()]);
+  await Promise.allSettled([loadPlans(), loadJobs(), refreshHistory(), loadSettings()]);
   renderCurrentView();
 }
 
@@ -490,7 +490,7 @@ async function pollJobs() {
     previous.set(job.id, job.status);
   }
   if (changed || before !== after) {
-    await Promise.allSettled([loadPlans(), refreshLedgers()]);
+    await Promise.allSettled([loadPlans(), refreshHistory()]);
     if (state.selectedBatch && state.plans.some((p) => p.batch_id === state.selectedBatch)) {
       await fetchPlan(state.selectedBatch, { render: state.view === "review" });
     }
@@ -498,12 +498,12 @@ async function pollJobs() {
   }
 }
 
-async function refreshLedgers() {
+async function refreshHistory() {
   try {
-    const data = await api("/api/ledgers");
-    state.ledgers = data.ledgers || [];
+    const data = await api("/api/runs");
+    state.runs = data.runs || [];
     updateBadges();
-    if (state.view === "ledgers") renderLedgers();
+    if (state.view === "history") renderHistory();
     if (state.view === "overview") renderOverview();
   } catch { /* best-effort */ }
 }
@@ -513,7 +513,7 @@ function updateBadges() {
   const pending = drafts.reduce((n, p) => n + (p.summary?.pending || 0), 0);
   const low = drafts.reduce((n, p) => n + (p.summary?.low_confidence_clusters || 0), 0);
   const running = state.jobs.filter(isActiveJob).length;
-  const failures = state.ledgers.filter((l) => l.failures > 0 || ["partially_completed", "failed"].includes(l.status)).length;
+  const failures = state.runs.filter((l) => l.failures > 0 || ["partially_completed", "failed"].includes(l.status)).length;
   const reviewBadge = $("nav-review-badge");
   reviewBadge.textContent = drafts.length ? String(drafts.length) : "";
   reviewBadge.classList.toggle("hidden", drafts.length === 0);
@@ -521,10 +521,10 @@ function updateBadges() {
   const jobsBadge = $("nav-jobs-badge");
   jobsBadge.textContent = running ? String(running) : "";
   jobsBadge.classList.toggle("hidden", !running);
-  const ledgerBadge = $("nav-ledgers-badge");
-  ledgerBadge.textContent = failures ? String(failures) : "";
-  ledgerBadge.classList.toggle("hidden", !failures);
-  ledgerBadge.classList.toggle("bad", failures > 0);
+  const runBadge = $("nav-history-badge");
+  runBadge.textContent = failures ? String(failures) : "";
+  runBadge.classList.toggle("hidden", !failures);
+  runBadge.classList.toggle("bad", failures > 0);
 }
 
 async function cancelJob(job) {
@@ -577,7 +577,7 @@ function renderOverview() {
   }
   for (const plan of approved) attention.push({ kind: "execute", plan });
   for (const job of state.jobs.filter((j) => j.status === "failed").slice(0, 4)) attention.push({ kind: "job", job });
-  for (const ledger of state.ledgers.filter((l) => ["partially_completed", "failed"].includes(l.status)).slice(0, 3)) attention.push({ kind: "ledger", ledger });
+  for (const run of state.runs.filter((l) => ["partially_completed", "failed"].includes(l.status)).slice(0, 3)) attention.push({ kind: "run", run });
 
   box.append(el("div", { class: "page-head" },
     el("div", null,
@@ -597,7 +597,7 @@ function renderOverview() {
     metric("Low confidence", low, "groups to inspect", low ? "warn" : "ok"),
     metric("Duplicate candidates", duplicates, "in draft plans", duplicates ? "bad" : ""),
     metric("Running jobs", running, running ? "in progress" : "idle", running ? "warn" : ""),
-    metric("Completed batches", completed, "ledgered executions", "ok"),
+    metric("Completed batches", completed, "recorded executions", "ok"),
   );
   box.append(metrics);
 
@@ -613,7 +613,7 @@ function renderOverview() {
     el("div", { class: "quick-actions" },
       quickAction("review", "Review pending plans", `${drafts.length} draft plan(s)`, () => setView("review")),
       quickAction("jobs", "Inspect running jobs", `${running} active job(s)`, () => setView("jobs")),
-      quickAction("ledgers", "Open transfer ledgers", `${state.ledgers.length} ledger(s)`, () => setView("ledgers")),
+      quickAction("history", "Open run history", `${state.runs.length} run(s)`, () => setView("history")),
       quickAction("system", "Configuration & paths", "Auth, storage, inference", () => setView("system")),
     ),
   );
@@ -668,7 +668,7 @@ function quickAction(icon, title, sub, onclick) {
 function renderAttention(items) {
   const box = el("div", { class: "attention-list" });
   if (!items.length) {
-    box.append(el("div", { class: "empty-state" }, el("strong", { text: "All clear." }), " No pending review, failed jobs, or incomplete ledgers."));
+    box.append(el("div", { class: "empty-state" }, el("strong", { text: "All clear." }), " No pending review, failed jobs, or incomplete runs."));
     return box;
   }
   for (const item of items.slice(0, 8)) {
@@ -702,15 +702,15 @@ function renderAttention(items) {
         ),
         el("button", { class: "btn tiny secondary attention-action", onclick: () => setView("jobs"), text: "Inspect" }),
       ));
-    } else if (item.kind === "ledger") {
-      const l = item.ledger;
+    } else if (item.kind === "run") {
+      const l = item.run;
       box.append(el("div", { class: "attention-item bad" },
         el("span", { class: "mark" }),
         el("div", { class: "attention-copy" },
-          el("div", { class: "attention-title", text: `Ledger ${shortId(l.batch_id)} · ${statusLabel(l.status)}` }),
+          el("div", { class: "attention-title", text: `Run record ${shortId(l.batch_id)} · ${statusLabel(l.status)}` }),
           el("div", { class: "attention-sub", text: `${l.failures} failed entry(ies)` }),
         ),
-        el("button", { class: "btn tiny secondary attention-action", onclick: () => { setView("ledgers"); loadLedger(l.batch_id); }, text: "Inspect" }),
+        el("button", { class: "btn tiny secondary attention-action", onclick: () => { setView("history"); loadRun(l.batch_id); }, text: "Inspect" }),
       ));
     }
   }
@@ -761,7 +761,8 @@ function renderStorageRows() {
   const rows = [
     ["Landing zone", c.paths?.landing_zone || "—"],
     ["Archive root", c.paths?.archive_root || "—"],
-    ["State directory", c.paths?.state_dir || "—"],
+    ["Run history", c.paths?.archive_root ? `${c.paths.archive_root}/.media-sorterr/runs` : "—"],
+    ["Work directory", state.settingsMeta?.work_dir || "—"],
     ["Auth mode", c.auth?.mode || "—"],
     ["Transfer default", c.transfer?.default_mode || "—"],
     ["Inference", `${c.inference?.backend || "—"} / ${c.inference?.device || "—"}`],
@@ -958,7 +959,7 @@ function workflowState(plan) {
   if (["executing"].includes(status)) done.add("executing");
   if (["completed", "partially_completed", "rolled_back"].includes(status)) {
     done.add("executing");
-    done.add("ledger");
+    done.add("run");
   }
   const active = status === "draft" ? "review" : status === "approved" ? "execute" : status === "executing" ? "executing" : null;
   return { status, done, active };
@@ -970,7 +971,7 @@ function renderWorkflow({ done, active }) {
     ["review", "Review"],
     ["approved", "Approve"],
     ["executing", "Execute"],
-    ["ledger", "Ledger"],
+    ["run", "Run record"],
   ];
   const wrap = el("div", { class: "workflow" });
   steps.forEach(([id, label], index) => {
@@ -1007,9 +1008,9 @@ function renderPlanActions(plan) {
     actions.push(el("button", { class: "btn secondary", onclick: () => setView("jobs"), text: "View running job" }));
   } else if (["completed", "partially_completed", "failed"].includes(plan.status)) {
     actions.push(el("button", { class: "btn danger", onclick: rollbackCurrent, text: "Rollback batch" }));
-    actions.push(el("button", { class: "btn secondary", onclick: () => { setView("ledgers"); loadLedger(plan.batch_id); }, text: "Open ledger" }));
+    actions.push(el("button", { class: "btn secondary", onclick: () => { setView("history"); loadRun(plan.batch_id); }, text: "Open run record" }));
   } else if (plan.status === "rolled_back") {
-    actions.push(el("button", { class: "btn secondary", onclick: () => { setView("ledgers"); loadLedger(plan.batch_id); }, text: "Open ledger" }));
+    actions.push(el("button", { class: "btn secondary", onclick: () => { setView("history"); loadRun(plan.batch_id); }, text: "Open run record" }));
   }
   actions.push(el("button", { class: "btn ghost icon-only", title: "Reload plan", onclick: () => fetchPlan(plan.batch_id) }, iconSvg("refresh", 15)));
   return actions;
@@ -1511,7 +1512,7 @@ async function executePlan() {
   const mode = $("exec-mode")?.value || null;
   const dryRun = !!$("dry-run")?.checked;
   const verb = plan.kind === "archive_dedup" ? "move duplicate files into quarantine" : "transfer approved files";
-  if (!confirm(`${dryRun ? "DRY RUN: validate only" : "Commit 2"}\n\nWill ${verb}.\nEvery transfer is verified and ledgered; rollback is available.\n\nContinue?`)) return;
+  if (!confirm(`${dryRun ? "DRY RUN: validate only" : "Commit 2"}\n\nWill ${verb}.\nEvery transfer is verified and recorded; rollback is available.\n\nContinue?`)) return;
   try {
     const job = await api(`/api/plans/${encodeURIComponent(plan.batch_id)}/execute`, { method: "POST", body: { mode, dry_run: dryRun } });
     toast(`${dryRun ? "Dry run" : "Execution"} started (${job.id}).`);
@@ -1529,7 +1530,7 @@ async function rollbackCurrent() {
 
 async function rollbackBatch(batchId) {
   try {
-    const job = await api(`/api/ledgers/${encodeURIComponent(batchId)}/rollback`, { method: "POST", body: {} });
+    const job = await api(`/api/runs/${encodeURIComponent(batchId)}/rollback`, { method: "POST", body: {} });
     toast(`Rollback started (${job.id}).`);
     setView("jobs");
     await loadJobs();
@@ -1726,7 +1727,7 @@ function renderJobs() {
   });
 
   box.append(el("div", { class: "page-head" },
-    el("div", null, el("h1", { text: "Background jobs" }), el("p", { text: "Scans, approved executions, and rollbacks are processed in the background. Progress is in-memory; plans and ledgers are durable on disk." })),
+    el("div", null, el("h1", { text: "Background jobs" }), el("p", { text: "Scans, approved executions, and rollbacks are processed in the background. Progress is in-memory; plans and runs are durable on disk." })),
     el("div", { class: "row gap wrap" },
       el("button", { class: "btn secondary", onclick: () => setView("overview"), text: "Overview" }),
       el("button", { class: "btn ghost icon-only", onclick: loadJobs, title: "Refresh jobs" }, iconSvg("refresh", 15)),
@@ -1783,78 +1784,78 @@ function renderJobCard(job, active) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Ledgers                                                            */
+/* History                                                            */
 /* ------------------------------------------------------------------ */
 
-function renderLedgers() {
-  const box = $("view-ledgers");
+function renderHistory() {
+  const box = $("view-history");
   clear(box);
   const query = state.search.toLowerCase();
-  const ledgers = state.ledgers.filter((l) => !query || `${l.batch_id} ${l.status} ${l.mode} ${l.archive_root}`.toLowerCase().includes(query));
-  const failures = state.ledgers.filter((l) => l.failures > 0 || ["partially_completed", "failed"].includes(l.status)).length;
+  const runs = state.runs.filter((l) => !query || `${l.batch_id} ${l.status} ${l.mode} ${l.archive_root}`.toLowerCase().includes(query));
+  const failures = state.runs.filter((l) => l.failures > 0 || ["partially_completed", "failed"].includes(l.status)).length;
   box.append(el("div", { class: "page-head" },
-    el("div", null, el("h1", { text: "Transfer ledgers" }), el("p", { text: "Every approved execution writes a per-item manifest with source/destination paths, checksums, and status. Rollback verifies hashes before changing anything." })),
+    el("div", null, el("h1", { text: "Run history" }), el("p", { text: "Every approved execution writes a per-item manifest with source/destination paths, checksums, and status. Rollback verifies hashes before changing anything." })),
     el("div", { class: "row gap wrap" },
-      el("button", { class: "btn ghost icon-only", onclick: refreshLedgers, title: "Refresh ledgers" }, iconSvg("refresh", 15)),
+      el("button", { class: "btn ghost icon-only", onclick: refreshHistory, title: "Refresh runs" }, iconSvg("refresh", 15)),
     ),
   ));
   box.append(el("div", { class: "metrics" },
-    metric("Ledgers", state.ledgers.length, "recorded batches", ""),
+    metric("History", state.runs.length, "recorded batches", ""),
     metric("Failures", failures, "failed/partial batches", failures ? "bad" : "ok"),
-    metric("Completed", state.ledgers.filter((l) => l.status === "completed").length, "clean executions", "ok"),
-    metric("Rolled back", state.ledgers.filter((l) => l.status === "rolled_back").length, "restored batches", ""),
+    metric("Completed", state.runs.filter((l) => l.status === "completed").length, "clean executions", "ok"),
+    metric("Rolled back", state.runs.filter((l) => l.status === "rolled_back").length, "restored batches", ""),
   ));
-  const layout = el("div", { class: "ledgers-layout" });
+  const layout = el("div", { class: "history-layout" });
   const left = el("section", { class: "panel" },
-    el("div", { class: "panel-head" }, el("div", null, el("h3", { text: "Batches" }), el("p", { text: `${ledgers.length} matching ledger(s).` }))),
+    el("div", { class: "panel-head" }, el("div", null, el("h3", { text: "Batches" }), el("p", { text: `${runs.length} matching run(s).` }))),
   );
-  const list = el("div", { class: "ledger-list" });
-  if (!ledgers.length) list.append(el("div", { class: "empty-state", text: state.ledgers.length ? "No ledgers match the search." : "No ledgers yet. A ledger is written only after approved execution." }));
-  for (const ledger of ledgers) {
-    list.append(el("button", { class: `ledger-item ${state.ledger?.batch_id === ledger.batch_id ? "selected" : ""}`, onclick: () => loadLedger(ledger.batch_id) },
-      el("div", { class: "row gap wrap" }, el("span", { class: "ledger-name", text: shortId(ledger.batch_id) }), el("span", { class: `pill ${statusClass(ledger.status)}`, text: statusLabel(ledger.status) })),
-      el("div", { class: "ledger-meta" },
-        el("span", { text: `${ledger.items} items` }),
-        el("span", { text: ledger.mode }),
-        el("span", { text: `${ledger.failures} failures` }),
-        el("span", { class: "right", text: relativeDate(ledger.created_at) }),
+  const list = el("div", { class: "history-list" });
+  if (!runs.length) list.append(el("div", { class: "empty-state", text: state.runs.length ? "No runs match the search." : "No runs yet. A run record is written only after approved execution." }));
+  for (const run of runs) {
+    list.append(el("button", { class: `history-item ${state.run?.batch_id === run.batch_id ? "selected" : ""}`, onclick: () => loadRun(run.batch_id) },
+      el("div", { class: "row gap wrap" }, el("span", { class: "history-name", text: shortId(run.batch_id) }), el("span", { class: `pill ${statusClass(run.status)}`, text: statusLabel(run.status) })),
+      el("div", { class: "history-meta" },
+        el("span", { text: `${run.items} items` }),
+        el("span", { text: run.mode }),
+        el("span", { text: `${run.failures} failures` }),
+        el("span", { class: "right", text: relativeDate(run.created_at) }),
       ),
     ));
   }
   left.append(list);
-  const right = el("section", { class: "panel" }, state.ledger ? renderLedgerDetail(state.ledger) : el("div", { class: "empty-state" }, el("h2", { text: "Select a ledger" }), el("p", { text: "Inspect item-level checksums and rollback status." })));
+  const right = el("section", { class: "panel" }, state.run ? renderRunDetail(state.run) : el("div", { class: "empty-state" }, el("h2", { text: "Select a run record" }), el("p", { text: "Inspect item-level checksums and rollback status." })));
   layout.append(left, right);
   box.append(layout);
 }
 
-async function loadLedger(batchId) {
+async function loadRun(batchId) {
   try {
-    state.ledger = await api(`/api/ledgers/${encodeURIComponent(batchId)}`);
-    if (state.view !== "ledgers") setView("ledgers");
-    else renderLedgers();
+    state.run = await api(`/api/runs/${encodeURIComponent(batchId)}`);
+    if (state.view !== "history") setView("history");
+    else renderHistory();
   } catch (err) { toast(err.message, true); }
 }
 
-function renderLedgerDetail(ledger) {
+function renderRunDetail(run) {
   const wrapper = el("div");
   wrapper.append(
     el("div", { class: "panel-head" },
       el("div", null,
-        el("h3", { text: ledger.batch_id }),
-        el("p", { text: `${ledger.mode} · ${ledger.status} · archive ${ledger.archive_root}` }),
+        el("h3", { text: run.batch_id }),
+        el("p", { text: `${run.mode} · ${run.status} · archive ${run.archive_root}` }),
       ),
       el("div", { class: "row gap wrap" },
-        ["completed", "partially_completed", "failed", "executing"].includes(ledger.status)
-          ? el("button", { class: "btn danger tiny", onclick: () => { if (confirm(`Rollback ${ledger.batch_id}?`)) rollbackBatch(ledger.batch_id); }, text: "Rollback" })
+        ["completed", "partially_completed", "failed", "executing"].includes(run.status)
+          ? el("button", { class: "btn danger tiny", onclick: () => { if (confirm(`Rollback ${run.batch_id}?`)) rollbackBatch(run.batch_id); }, text: "Rollback" })
           : null,
-        el("button", { class: "btn ghost tiny", onclick: () => { state.ledger = null; renderLedgers(); }, text: "Close" }),
+        el("button", { class: "btn ghost tiny", onclick: () => { state.run = null; renderHistory(); }, text: "Close" }),
       ),
     ),
   );
   wrapper.append(el("div", { class: "table-wrap" },
     el("table", { class: "data" },
       el("thead", null, el("tr", null, ...["Item", "Source", "Destination", "Mode", "Status", "Checksum", "Error"].map((h) => el("th", { text: h })))),
-      el("tbody", null, ...ledger.items.map((entry) => el("tr", null,
+      el("tbody", null, ...run.items.map((entry) => el("tr", null,
         el("td", { class: "mono", text: entry.item_id }),
         el("td", { class: "mono", title: entry.source_path, text: entry.source_path }),
         el("td", { class: "mono", title: entry.destination_path, text: entry.destination_path }),
@@ -1865,10 +1866,10 @@ function renderLedgerDetail(ledger) {
       ))),
     ),
   ));
-  if (ledger.rollback) {
+  if (run.rollback) {
     wrapper.append(el("div", { class: "rollback-box" },
-      el("strong", { text: `Rollback record · ${ledger.rollback.entries.length} entries` }),
-      el("div", { class: "events-body", style: "max-height:160px;margin-top:.35rem" }, ...ledger.rollback.entries.map((e) => el("div", { text: `${e.item_id} · ${e.status}${e.error ? ` · ${e.error}` : ""}` }))),
+      el("strong", { text: `Rollback record · ${run.rollback.entries.length} entries` }),
+      el("div", { class: "events-body", style: "max-height:160px;margin-top:.35rem" }, ...run.rollback.entries.map((e) => el("div", { text: `${e.item_id} · ${e.status}${e.error ? ` · ${e.error}` : ""}` }))),
     ));
   }
   return wrapper;
@@ -2003,7 +2004,7 @@ const SETTING_LABELS = {
 
 /// Extra explanation shown under fields where the label alone may still be unclear.
 const SETTING_HINTS = {
-  "paths.landing_zone": "New photos and videos are picked up from here.",
+  "paths.landing_zone": "New photos and videos are picked up from here. Created if the folder does not exist.",
   "paths.archive_root": "Sorted files are copied or moved into this folder.",
   "scan.settle_window_secs": "Files that are still being copied are skipped until they stop changing.",
   "scan.settle_max_wait_secs": "After this long, unfinished files are left for the next run.",
@@ -2086,7 +2087,7 @@ const SETTING_ENUM_LABELS = {
 };
 
 const SETTINGS_FIELD_ORDER = {
-  paths: ["landing_zone", "archive_root", "create_archive_root"],
+  paths: ["landing_zone", "create_archive_root"],
   scan: ["extension_filter", "include_extensions", "exclude_extensions", "recursive", "ignore_hidden", "follow_symlinks", "settle_window_secs", "settle_max_wait_secs", "max_probe_concurrency"],
   clustering: ["event_gap_minutes", "visual_grouping", "visual_split_threshold", "visual_min_gap_seconds", "visual_bridge_threshold", "semantic_split_threshold", "semantic_bridge_threshold", "gap_hours", "spatial_split_km", "default_utc_offset_minutes", "extrapolate_time", "extrapolate_gps", "extrapolate_device", "neighbor_max_gap_minutes", "activity_confidence_threshold", "low_confidence_threshold", "min_cluster_size_for_confidence"],
   geocoding: ["enabled", "provider", "endpoint", "user_agent", "cache_ttl_days", "min_interval_ms"],
@@ -2154,7 +2155,7 @@ function applySettingDependencies() {
 function settingField(path, value) {
   const enumValues = SETTING_ENUMS[path];
   const inputId = `setting-${path.replaceAll(".", "-")}`;
-  const isWide = /(_template|remote_url|endpoint|user_agent|quarantine_dir|landing_zone|archive_root|onnx_model_path|state_dir)$/.test(path)
+  const isWide = /(_template|remote_url|endpoint|user_agent|quarantine_dir|landing_zone|archive_root|work_dir|onnx_model_path)$/.test(path)
     || Array.isArray(value)
     || (typeof value === "string" && value.length > 42);
   let control;
@@ -2316,7 +2317,8 @@ function renderSystem() {
       el("div", null, el("h3", { text: "Startup-only settings" }), el("p", { text: "These are intentionally not editable from the browser; change the TOML/env and restart." })),
     ),
     el("div", { class: "kv" },
-      kv("State directory", c.paths?.state_dir || state.settingsMeta?.state_dir || "—"),
+      kv("Archive root", c.paths?.archive_root || "—"),
+      kv("Work directory", state.settingsMeta?.work_dir || "—"),
       kv("Server bind", c.server?.bind || "—"),
       kv("Auth mode", c.auth?.mode || h.auth_mode || "—"),
       kv("Public URL", c.server?.public_url || "not set"),
@@ -2339,7 +2341,7 @@ function renderSystem() {
       kv("Commit 1", "read-only analysis, draft plan"),
       kv("Commit 2", "approved plan + source re-hash + verified transfer"),
       kv("Moves", "atomic rename; EXDEV copy -> verify -> delete"),
-      kv("Rollback", "hash-verified; ledger required"),
+      kv("Rollback", "hash-verified; run record required"),
       kv("Archive dedup", "quarantine only; never deletes"),
       kv("Write-back", c.metadata?.write_back ? "enabled (XMP sidecars)" : "disabled"),
     ),
@@ -2376,11 +2378,11 @@ function commands() {
     { icon: "overview", label: "Go to Overview", hint: "Dashboard and attention queue", run: () => setView("overview") },
     { icon: "review", label: "Go to Review", hint: "Plans, groups, items", run: () => setView("review") },
     { icon: "jobs", label: "Go to Jobs", hint: "Scans, executions, rollbacks", run: () => setView("jobs") },
-    { icon: "ledgers", label: "Go to Ledgers", hint: "Transfer audit records", run: () => setView("ledgers") },
+    { icon: "history", label: "Go to History", hint: "Run records and rollback", run: () => setView("history") },
     { icon: "system", label: "Go to Settings", hint: "Edit configuration", run: () => setView("system") },
     { icon: "plus", label: "Analyze landing zone", hint: "Commit 1 · read-only", run: () => startAnalysis("landing") },
     { icon: "scan", label: "Scan archive for duplicates", hint: "Commit 1 · quarantine plan", run: () => startAnalysis("archive") },
-    { icon: "refresh", label: "Refresh data", hint: "Reload plans, jobs, ledgers", run: refreshAll },
+    { icon: "refresh", label: "Refresh data", hint: "Reload plans, jobs, runs", run: refreshAll },
     { icon: "palette", label: "Toggle navigation", hint: "Ctrl/Cmd+B", run: toggleSidebar },
   ];
   for (const plan of state.plans.slice(0, 10)) {

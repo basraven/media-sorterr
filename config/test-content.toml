@@ -8,7 +8,7 @@ public_url = "http://localhost:8787"
 [paths]
 landing_zone = "./test-content"
 archive_root = "./.local/archive"
-state_dir = "./.local/state"
+work_dir = "./.local/work"
 
 [scan]
 settle_window_secs = 0

@@ -23,6 +23,11 @@ media-sorterr --version
 
 ## 2. Create a configuration
 
+You can start without one: `media-sorterr serve` uses `./landing` and `./archive`
+in the current directory and creates the landing zone on startup. Plans and caches
+go to a disposable per-archive folder under the OS temp directory. Choose real
+folders in **Settings** in the console, or create a config file first:
+
 ```bash
 cp config/example.toml media-sorterr.toml
 ```
@@ -33,7 +38,7 @@ Edit at least:
 [paths]
 landing_zone = "/srv/photos/incoming"   # where new media arrives
 archive_root = "/srv/photos/archive"    # where sorted media goes
-state_dir    = "/srv/photos/.state"     # plans, ledgers, caches
+# work_dir   = "/var/tmp/media-sorterr" # optional disposable plans/caches
 
 [scan]
 # Only import these types (default), or switch to exclude mode:
@@ -44,7 +49,8 @@ include_extensions = ["jpg", "jpeg", "heic", "png", "mp4", "mov"]
 mode = "dev"   # loopback only; see Authentication
 ```
 
-`state_dir` is created automatically. Directories do not need to be empty.
+The work directory and `<archive_root>/.media-sorterr/` are created automatically.
+Directories do not need to be empty.
 
 Run a configuration check without starting the server:
 
@@ -84,7 +90,7 @@ Logs go to stderr. Use `RUST_LOG=debug` for more detail and
    *Approve remaining* or individual decisions.
 4. **Execute approved**. Copy is the default; move is available per plan,
    cluster, or item. Every source is re-hashed before transfer.
-5. Open **Ledgers** to see per-item status. **Rollback** reverses the batch with
+5. Open **History** to see per-item status. **Rollback** reverses the batch with
    hash checks.
 
 ## 5. Archive cleanup (optional)
@@ -92,18 +98,18 @@ Logs go to stderr. Use `RUST_LOG=debug` for more detail and
 **Scan archive for duplicates** builds a draft plan from files already in the
 archive. Approving and executing it moves non-keeper copies into
 `<archive_root>/.media-sorterr/quarantine/<batch>/...`. Nothing is deleted, and
-the move is ledgered and reversible. Inspect quarantine before deleting anything
+the move is recorded and reversible. Inspect quarantine before deleting anything
 manually.
 
 ## 6. Change settings
 
 Open **Settings** (`/#view=system`). Changes are validated, written to
-`<state_dir>/settings.override.toml`, and applied to the next scan or batch.
+`<archive_root>/.media-sorterr/settings.toml`, and applied to the next scan or batch.
 Running jobs keep the settings they started with.
 
 Startup-only values remain read-only in the UI: `server.bind`,
-`paths.state_dir`, `auth`, and `logging`. Change those in TOML or environment
-variables and restart.
+`paths.archive_root`, `paths.work_dir`, `auth`, and `logging`. Change those in TOML
+or environment variables and restart.
 
 See [CONFIGURATION.md](CONFIGURATION.md) for every option.
 
@@ -113,8 +119,8 @@ Open **Jobs**. Any queued or running job shows **Cancel run**. Cancellation is
 cooperative: the engine stops between files/stages.
 
 - Cancelling an analysis discards the unfinished plan (nothing was written).
-- Cancelling an execution keeps the partial ledger. Roll it back from
-  **Ledgers** if you want to undo the files that already moved.
+- Cancelling an execution keeps the partial run record. Roll it back from
+  **History** if you want to undo the files that already moved.
 
 ## Authentication
 
@@ -143,14 +149,13 @@ change operational behavior. Use `allowed_groups` to restrict access to admins.
 
 ## Docker
 
-The image expects a configuration file and three volumes:
+The image expects a configuration file plus incoming and archive mounts:
 
 ```bash
 docker run -d --name media-sorterr -p 8888:8787 \
   -v "$PWD/config/docker.toml:/config/docker.toml:ro" \
   -v /srv/photos/incoming:/incoming \
   -v /srv/photos/archive:/archive \
-  -v media-sorterr-state:/state \
   -e MEDIA_SORTER_CONFIG=/config/docker.toml \
   ghcr.io/basraven/media-sorterr:latest
 ```
@@ -172,11 +177,16 @@ Images are built for `linux/amd64` and `linux/arm64` on each release.
 
 ## Updating
 
-Download the new archive and replace the binary. State files are schema-versioned;
-back up `state_dir` before major upgrades. There is no database to migrate.
+Download the new archive and replace the binary. Run records are schema-versioned;
+back up `<archive_root>/.media-sorterr/` before major upgrades. Plans and caches are
+disposable. There is no database to migrate.
+
+Upgrading from 0.1.x: `paths.state_dir` is no longer used. History and settings
+move into `<archive_root>/.media-sorterr/`; old state directories are ignored and
+can be deleted.
 
 ## Next steps
 
 - [CONFIGURATION.md](CONFIGURATION.md) — every setting explained.
 - [TROUBLESHOOTING.md](TROUBLESHOOTING.md) — when something does not behave.
-- [ARCHITECTURE.md](ARCHITECTURE.md) — how the pipeline and ledgers work.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — how the pipeline and run records work.

@@ -17,7 +17,10 @@ max_body_bytes = 2_097_152
 # Commit 1 only reads from here. Can be a host mount.
 landing_zone = "./test-content"
 archive_root = "./archive"
-state_dir = "./state"
+# Optional scratch directory for plans and caches. Defaults to a per-archive
+# folder under the OS temp directory; safe to delete. Run records and UI settings
+# live with the archive in <archive_root>/.media-sorterr/.
+# work_dir = "/var/tmp/media-sorterr"
 # Optional: create archive_root on first execution (never during analysis).
 create_archive_root = true
 

@@ -172,7 +172,7 @@ try {
   await page.waitForTimeout(150);
   await page.screenshot({ path: `${output}/system-1440.png` });
 
-  for (const view of ["jobs", "ledgers"]) {
+  for (const view of ["jobs", "history"]) {
     await page.goto(`${base}/#view=${view}`, { waitUntil: "networkidle" });
     await page.waitForTimeout(250);
     assert(await page.locator(`#view-${view}`).isVisible(), `${view} view did not render`);

@@ -9,55 +9,82 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::types::{
-    AnalysisPlan, ArchiveIndexEntry, ArchiveIndexFile, Ledger, LedgerListItem, PlanListItem,
+    AnalysisPlan, ArchiveIndexEntry, ArchiveIndexFile, PlanListItem, RunListItem, RunRecord,
 };
 
 /// File-backed state. A single planner/executor process is assumed; the design
 /// favors inspectable JSON over a database. All mutations are atomic renames.
+///
+/// Durable run records live with the archive under
+/// `<archive>/.media-sorterr/runs/`. Everything else is scratch: plans,
+/// settling observations, caches, and events go to a work directory that can be
+/// deleted at any time.
 #[derive(Debug, Clone)]
 pub struct StateStore {
-    root: PathBuf,
+    work_root: PathBuf,
+    metadata_root: PathBuf,
 }
 
 impl StateStore {
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+    pub fn new(work_root: impl Into<PathBuf>, metadata_root: impl Into<PathBuf>) -> Self {
+        Self {
+            work_root: work_root.into(),
+            metadata_root: metadata_root.into(),
+        }
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        Self::new(config.work_dir(), config.archive_metadata_dir())
+    }
+
+    pub fn work_root(&self) -> &Path {
+        &self.work_root
+    }
+
+    pub fn metadata_root(&self) -> &Path {
+        &self.metadata_root
     }
 
     pub fn plans_dir(&self) -> PathBuf {
-        self.root.join("plans")
+        self.work_root.join("plans")
     }
 
-    pub fn ledgers_dir(&self) -> PathBuf {
-        self.root.join("ledgers")
+    pub fn runs_dir(&self) -> PathBuf {
+        self.metadata_root.join("runs")
     }
 
     pub fn observations_path(&self) -> PathBuf {
-        self.root.join("observations.json")
+        self.work_root.join("observations.json")
     }
 
     pub fn archive_index_path(&self) -> PathBuf {
-        self.root.join("archive-index.json")
+        self.work_root.join("archive-index.json")
     }
 
     pub fn geocode_cache_path(&self) -> PathBuf {
-        self.root.join("geocode-cache.json")
+        self.work_root.join("geocode-cache.json")
     }
 
     pub fn archive_labels_path(&self) -> PathBuf {
-        self.root.join("archive-labels.json")
+        self.work_root.join("archive-labels.json")
     }
 
     pub fn events_path(&self) -> PathBuf {
-        self.root.join("events.ndjson")
+        self.work_root.join("events.ndjson")
     }
 
+    /// Scratch directories. Cheap to recreate; safe to delete.
     pub fn ensure(&self) -> Result<()> {
-        for dir in [&self.root, &self.plans_dir(), &self.ledgers_dir()] {
+        for dir in [&self.work_root, &self.plans_dir()] {
+            fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Durable archive-owned directories. Created only when a record is
+    /// actually written, so analysis never writes into the archive.
+    fn ensure_metadata(&self) -> Result<()> {
+        for dir in [&self.metadata_root, &self.runs_dir()] {
             fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
         }
         Ok(())
@@ -113,31 +140,30 @@ impl StateStore {
         Ok(())
     }
 
-    // -- ledgers -------------------------------------------------------------
+    // -- runs -------------------------------------------------------------
 
-    pub fn ledger_path(&self, batch_id: &str) -> PathBuf {
-        self.ledgers_dir()
-            .join(format!("{}.json", safe_id(batch_id)))
+    pub fn run_path(&self, batch_id: &str) -> PathBuf {
+        self.runs_dir().join(format!("{}.json", safe_id(batch_id)))
     }
 
-    pub fn save_ledger(&self, ledger: &Ledger) -> Result<()> {
-        self.ensure()?;
-        let path = self.ledger_path(&ledger.batch_id);
-        atomic_write_json(&path, ledger).with_context(|| format!("save ledger {}", path.display()))
+    pub fn save_run(&self, run: &RunRecord) -> Result<()> {
+        self.ensure_metadata()?;
+        let path = self.run_path(&run.batch_id);
+        atomic_write_json(&path, run).with_context(|| format!("save run {}", path.display()))
     }
 
-    pub fn load_ledger(&self, batch_id: &str) -> Result<Ledger> {
-        let path = self.ledger_path(batch_id);
-        let bytes = fs::read(&path).with_context(|| format!("read ledger {}", path.display()))?;
-        serde_json::from_slice(&bytes).with_context(|| format!("parse ledger {}", path.display()))
+    pub fn load_run(&self, batch_id: &str) -> Result<RunRecord> {
+        let path = self.run_path(batch_id);
+        let bytes = fs::read(&path).with_context(|| format!("read run {}", path.display()))?;
+        serde_json::from_slice(&bytes).with_context(|| format!("parse run {}", path.display()))
     }
 
-    pub fn ledger_exists(&self, batch_id: &str) -> bool {
-        self.ledger_path(batch_id).is_file()
+    pub fn run_exists(&self, batch_id: &str) -> bool {
+        self.run_path(batch_id).is_file()
     }
 
-    pub fn list_ledgers(&self) -> Result<Vec<LedgerListItem>> {
-        let dir = self.ledgers_dir();
+    pub fn list_runs(&self) -> Result<Vec<RunListItem>> {
+        let dir = self.runs_dir();
         if !dir.is_dir() {
             return Ok(Vec::new());
         }
@@ -150,10 +176,10 @@ impl StateStore {
             }
             match fs::read(&path)
                 .ok()
-                .and_then(|b| serde_json::from_slice::<Ledger>(&b).ok())
+                .and_then(|b| serde_json::from_slice::<RunRecord>(&b).ok())
             {
-                Some(ledger) => out.push(ledger.list_item()),
-                None => tracing::warn!(path = %path.display(), "skipping unreadable ledger"),
+                Some(run) => out.push(run.list_item()),
+                None => tracing::warn!(path = %path.display(), "skipping unreadable run"),
             }
         }
         out.sort_by_key(|p| std::cmp::Reverse(p.created_at));
@@ -365,11 +391,11 @@ mod tests {
     }
 
     #[test]
-    fn plans_and_ledgers_list() {
+    fn plans_and_runs_list() {
         let dir = tempfile::tempdir().unwrap();
-        let store = StateStore::new(dir.path());
+        let store = StateStore::new(dir.path(), dir.path().join("archive-meta"));
         store.ensure().unwrap();
         assert!(store.list_plans().unwrap().is_empty());
-        assert!(store.list_ledgers().unwrap().is_empty());
+        assert!(store.list_runs().unwrap().is_empty());
     }
 }

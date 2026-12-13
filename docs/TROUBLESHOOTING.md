@@ -1,8 +1,8 @@
 # Troubleshooting
 
 Start with `RUST_LOG=debug media-sorterr --config <file> serve` and reproduce the
-problem. Plans and ledgers are on disk under `state_dir`, so nothing is lost when
-a job fails.
+problem. Plans live in the disposable work directory and run records live in
+`<archive>/.media-sorterr/runs/`, so a failed job leaves them inspectable.
 
 ## The console refuses to start on my LAN address
 
@@ -44,10 +44,10 @@ The plan's warnings list skipped/pending files and indexing failures.
 - Tune `clustering.gap_hours`, `spatial_split_km`, or the confidence thresholds in
   Settings if groups are too coarse or too fragmented.
 
-## "this batch already has a ledger"
+## "this batch already has a run record"
 
 Executing the same batch twice is refused by design. Roll the batch back from
-**Ledgers**, then run a fresh analysis. Rollback verifies hashes before touching
+**History**, then run a fresh analysis. Rollback verifies hashes before touching
 files, so it also catches manual changes.
 
 ## Execution fails with a hash or size mismatch
@@ -68,10 +68,10 @@ re-run analysis.
 
 ## Rollback is unavailable or partial
 
-Rollback needs the ledger for the batch. If the ledger is missing, the batch
+Rollback needs the run record for the batch. If the run record is missing, the batch
 cannot be reversed from the UI. Partial rollbacks report the entries that could
 not be restored (usually because the destination was moved or edited manually).
-Files that were restored are listed in the ledger's rollback record.
+Files that were restored are listed in the rollback section of the run record.
 
 ## Settings will not save
 
@@ -79,8 +79,8 @@ The API validates the whole effective config. The error message names the field,
 for example `clustering.gap_hours must be a positive finite number`. Fix the value
 and save again. Changes apply to new jobs only; restart to affect a running job.
 
-If settings seem to revert after restart, check that `state_dir/settings.override.toml`
-exists and is readable. A malformed override is ignored with a warning in the log.
+If settings seem to revert after restart, check that
+`<archive>/.media-sorterr/settings.toml` exists and is readable. A malformed override is ignored with a warning in the log.
 
 ## Place names are missing or slow
 
@@ -100,9 +100,9 @@ exists and is readable. A malformed override is ignored with a warning in the lo
 
 ## Jobs disappear after a restart
 
-Running-job progress is in-memory. Plans, ledgers, and settings are durable. A
-job interrupted by a restart leaves its plan/ledger as it was; analyze again or
-roll back the ledger.
+Running-job progress is in-memory. Run records and settings are durable; draft plans
+survive until the work directory is cleaned. A job interrupted by a restart leaves
+its plan/run record as it was; analyze again or roll back the run record.
 
 ## Cancel seems stuck
 

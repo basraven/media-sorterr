@@ -3,7 +3,7 @@
 #   irm https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.ps1 | iex
 #
 # Removes the executable and the user PATH entry added by install.ps1. Your config
-# file and state directory are left untouched.
+# file and run history are left untouched.
 #
 # Environment:
 #   $env:MEDIA_SORTER_INSTALL_DIR = "..." # destination used during install
@@ -68,4 +68,4 @@ if ($Removed) {
 } else {
   Write-Host "`n$Bin is not installed in $InstallDir"
 }
-Write-Host 'Your config file and state directory were left untouched.'
+Write-Host 'Your config file and run history were left untouched.'

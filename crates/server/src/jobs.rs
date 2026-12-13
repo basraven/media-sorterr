@@ -57,7 +57,8 @@ pub struct JobRecord {
     pub events: Vec<JobEvent>,
 }
 
-/// In-process job registry. Plans/ledgers are durable; progress display is not.
+/// In-process job registry. Run records are durable; draft plans and progress
+/// display are not.
 #[derive(Debug, Default)]
 pub struct JobManager {
     jobs: RwLock<BTreeMap<String, JobRecord>>,

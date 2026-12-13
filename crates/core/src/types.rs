@@ -5,7 +5,7 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 pub const PLAN_SCHEMA_VERSION: u32 = 1;
-pub const LEDGER_SCHEMA_VERSION: u32 = 1;
+pub const RUN_SCHEMA_VERSION: u32 = 1;
 
 // ---------------------------------------------------------------------------
 // Media metadata
@@ -600,12 +600,12 @@ impl AnalysisPlan {
 }
 
 // ---------------------------------------------------------------------------
-// Ledger / rollback
+// Run record / rollback
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum LedgerStatus {
+pub enum RunStatus {
     #[default]
     Executing,
     Completed,
@@ -615,15 +615,15 @@ pub enum LedgerStatus {
     PartiallyRolledBack,
 }
 
-impl LedgerStatus {
+impl RunStatus {
     pub fn is_terminal(self) -> bool {
-        !matches!(self, LedgerStatus::Executing)
+        !matches!(self, RunStatus::Executing)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum LedgerItemStatus {
+pub enum RunItemStatus {
     #[default]
     Pending,
     Copied,
@@ -635,20 +635,20 @@ pub enum LedgerItemStatus {
     RolledBack,
 }
 
-impl LedgerItemStatus {
+impl RunItemStatus {
     pub fn is_success(self) -> bool {
         matches!(
             self,
-            LedgerItemStatus::Copied
-                | LedgerItemStatus::Moved
-                | LedgerItemStatus::Verified
-                | LedgerItemStatus::SkippedDuplicate
+            RunItemStatus::Copied
+                | RunItemStatus::Moved
+                | RunItemStatus::Verified
+                | RunItemStatus::SkippedDuplicate
         )
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LedgerItem {
+pub struct RunItem {
     pub item_id: String,
     pub source_path: PathBuf,
     pub destination_path: PathBuf,
@@ -660,7 +660,7 @@ pub struct LedgerItem {
     /// XMP sidecar created by opt-in write-back (removed/restored on rollback).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidecar_path: Option<PathBuf>,
-    pub status: LedgerItemStatus,
+    pub status: RunItemStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -686,44 +686,44 @@ pub struct RollbackRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Ledger {
+pub struct RunRecord {
     pub schema_version: u32,
     pub batch_id: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub mode: TransferMode,
-    pub status: LedgerStatus,
+    pub status: RunStatus,
     pub archive_root: PathBuf,
-    pub items: Vec<LedgerItem>,
+    pub items: Vec<RunItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollback: Option<RollbackRecord>,
 }
 
-impl Ledger {
+impl RunRecord {
     pub fn recompute_status(&mut self) {
         self.updated_at = Utc::now();
         if self
             .items
             .iter()
-            .all(|i| i.status == LedgerItemStatus::Pending)
+            .all(|i| i.status == RunItemStatus::Pending)
         {
-            self.status = LedgerStatus::Executing;
+            self.status = RunStatus::Executing;
             return;
         }
         let failed = self
             .items
             .iter()
-            .filter(|i| i.status == LedgerItemStatus::Failed)
+            .filter(|i| i.status == RunItemStatus::Failed)
             .count();
         let successful = self.items.iter().filter(|i| i.status.is_success()).count();
         self.status = if failed == 0 && successful == self.items.len() {
-            LedgerStatus::Completed
+            RunStatus::Completed
         } else if successful > 0 {
-            LedgerStatus::PartiallyCompleted
+            RunStatus::PartiallyCompleted
         } else if failed > 0 {
-            LedgerStatus::Failed
+            RunStatus::Failed
         } else {
-            LedgerStatus::Executing
+            RunStatus::Executing
         };
     }
 }
@@ -781,20 +781,20 @@ pub struct PlanListItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LedgerListItem {
+pub struct RunListItem {
     pub batch_id: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub mode: TransferMode,
-    pub status: LedgerStatus,
+    pub status: RunStatus,
     pub archive_root: PathBuf,
     pub items: usize,
     pub failures: usize,
 }
 
-impl Ledger {
-    pub fn list_item(&self) -> LedgerListItem {
-        LedgerListItem {
+impl RunRecord {
+    pub fn list_item(&self) -> RunListItem {
+        RunListItem {
             batch_id: self.batch_id.clone(),
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -805,7 +805,7 @@ impl Ledger {
             failures: self
                 .items
                 .iter()
-                .filter(|i| i.status == LedgerItemStatus::Failed)
+                .filter(|i| i.status == RunItemStatus::Failed)
                 .count(),
         }
     }

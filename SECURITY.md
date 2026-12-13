@@ -28,7 +28,7 @@ In scope:
 
 - authentication and authorization bypasses (dev/forward-auth modes);
 - path traversal or writes outside the landing zone/archive;
-- approval-gate or ledger bypasses;
+- approval-gate or run record bypasses;
 - transferring or deleting files without verification;
 - embedded console XSS or CSRF;
 - secret leakage through logs or API responses.
@@ -49,7 +49,7 @@ Out of scope:
 - `/api/config` and `/api/settings` redact secret values.
 - Analysis never opens source files for writing; execution requires an approved
   plan and re-hashes sources first.
-- Rollback requires a ledger and verifies hashes before changing files.
+- Rollback requires a run record and verifies hashes before changing files.
 
 See [docs/SECURITY.md](docs/SECURITY.md) for the deployment threat model and
 hardening checklist.

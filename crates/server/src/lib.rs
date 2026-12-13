@@ -118,12 +118,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/api/plans/{batch_id}/approve", post(api::approve_plan))
         .route("/api/plans/{batch_id}/execute", post(api::execute_plan))
-        .route("/api/ledgers", get(api::list_ledgers))
-        .route("/api/ledgers/{batch_id}", get(api::get_ledger))
-        .route(
-            "/api/ledgers/{batch_id}/rollback",
-            post(api::rollback_batch),
-        )
+        .route("/api/runs", get(api::list_runs))
+        .route("/api/runs/{batch_id}", get(api::get_run))
+        .route("/api/runs/{batch_id}/rollback", post(api::rollback_batch))
         .route("/api/preview", get(files::preview))
         .route("/api/thumbnail", get(files::thumbnail))
         .route("/api/browse", get(files::browse))

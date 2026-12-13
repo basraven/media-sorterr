@@ -71,7 +71,7 @@ Do not merge changes that:
 - execute a plan that is not `approved`;
 - delete sources before a verified copy exists;
 - skip source re-hashing before transfer;
-- remove the rollback ledger requirement;
+- remove the rollback run record requirement;
 - make archive dedup delete instead of quarantine.
 
 ## Reporting bugs

@@ -66,7 +66,7 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Roll back a batch from its ledger.
+    /// Roll back a batch from its run.
     Rollback { batch_id: String },
     /// Print the effective, redacted configuration.
     Config,
@@ -97,7 +97,11 @@ async fn main() {
 
 async fn run() -> Result<()> {
     let cli = Cli::parse();
-    let mut config = Config::load(cli.config.as_deref())?;
+    let mut config = if matches!(&cli.command, Command::Serve) {
+        Config::load_for_serve(cli.config.as_deref())?
+    } else {
+        Config::load(cli.config.as_deref())?
+    };
     init_logging(&config);
 
     match cli.command {
@@ -131,10 +135,10 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Command::Plans => {
-            let store = StateStore::new(config.paths.state_dir.clone());
+            let store = StateStore::from_config(&config);
             let plans = store.list_plans()?;
             if plans.is_empty() {
-                println!("no plans in {}", config.paths.state_dir.display());
+                println!("no plans in {}", store.plans_dir().display());
                 return Ok(());
             }
             println!(
@@ -156,7 +160,7 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Command::Show { batch_id } => {
-            let store = StateStore::new(config.paths.state_dir.clone());
+            let store = StateStore::from_config(&config);
             let plan = store.load_plan(&batch_id)?;
             println!("{}", serde_json::to_string_pretty(&plan)?);
             Ok(())
@@ -187,18 +191,18 @@ async fn run() -> Result<()> {
             let engine = build_engine(&config)?;
             let mode = mode.map(Into::into);
             let progress = execution_progress_printer();
-            let ledger = engine.execute(&batch_id, mode, dry_run, progress).await?;
+            let run = engine.execute(&batch_id, mode, dry_run, progress).await?;
             println!(
                 "{}: {} item(s), status {:?}, mode {:?}",
-                ledger.batch_id,
-                ledger.items.len(),
-                ledger.status,
-                ledger.mode
+                run.batch_id,
+                run.items.len(),
+                run.status,
+                run.mode
             );
-            for entry in ledger
+            for entry in run
                 .items
                 .iter()
-                .filter(|e| e.status == media_sorterr_core::types::LedgerItemStatus::Failed)
+                .filter(|e| e.status == media_sorterr_core::types::RunItemStatus::Failed)
             {
                 println!(
                     "  FAILED {}: {}",
@@ -214,9 +218,9 @@ async fn run() -> Result<()> {
         Command::Rollback { batch_id } => {
             let engine = build_engine(&config)?;
             let progress = execution_progress_printer();
-            let ledger = engine.rollback(&batch_id, progress).await?;
-            println!("{}: rollback status {:?}", ledger.batch_id, ledger.status);
-            if let Some(record) = &ledger.rollback {
+            let run = engine.rollback(&batch_id, progress).await?;
+            println!("{}: rollback status {:?}", run.batch_id, run.status);
+            if let Some(record) = &run.rollback {
                 for entry in &record.entries {
                     println!(
                         "  {} {} {}",

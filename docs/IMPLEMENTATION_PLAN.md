@@ -12,7 +12,7 @@ plan; the issue IDs below are the durable source of truth.
 | 1 | `media-sorterr-iuv` | EXIF/MP4/filename metadata, GPS/time/device enrichment, optional geocoding |
 | 2 | `media-sorterr-n64` | Read-only scanner, settling loop, time/spatial clustering, confidence |
 | 3 | `media-sorterr-vs5` | Plan builder, templates/sanitization, SHA-256 + dHash dedupe, archive index |
-| 4 | `media-sorterr-zpm` | Approval-gated executor, EXDEV fallback, ledger, rollback |
+| 4 | `media-sorterr-zpm` | Approval-gated executor, EXDEV fallback, run record, rollback |
 | 4b | `media-sorterr-tkw` | Read-only archive dedup scan + approved quarantine cleanup, keeper policy, rollback |
 | 5 | `media-sorterr-m0z` | axum API, embedded GUI, review/edit/approve/execute |
 | 6 | `media-sorterr-0m4` | Background jobs, ntfy, forward-auth + explicit dev bypass |
@@ -25,7 +25,7 @@ plan; the issue IDs below are the durable source of truth.
 
 1. **Foundation (done in scaffold)**
    - Workspace, dependency policy, `Config` defaults/validation/env overlay.
-   - Domain types for metadata, plans, clusters, decisions, ledgers.
+   - Domain types for metadata, plans, clusters, decisions, run records.
    - Atomic JSON store, archive index, event log.
    - Persisted settling guard and read-only scanner.
    - Template token expansion + Windows/Linux sanitization + collision suffixes.
@@ -41,9 +41,9 @@ plan; the issue IDs below are the durable source of truth.
 
 3. **Execution**
    - Approval gate; source re-verification; atomic copy; EXDEV move fallback.
-   - Per-item ledger updates; archive index; plan completion status.
+   - Per-item run record updates; archive index; plan completion status.
    - Rollback with hash verification and per-entry outcomes.
-   - Archive dedup: keeper policy + approved moves into quarantine, ledgered and
+   - Archive dedup: keeper policy + approved moves into quarantine, recorded and
      reversible; quarantine excluded from scans/indexes.
 
 4. **GUI + API**
@@ -55,7 +55,7 @@ plan; the issue IDs below are the durable source of truth.
 
 5. **Validation**
    - Unit tests: sanitization, templates, settling, clustering, approval gate,
-     ledger rollback, collision handling, EXDEV simulation where practical.
+     run record rollback, collision handling, EXDEV simulation where practical.
    - End-to-end run against `./test-content` in **copy** mode into a temp archive,
      then rollback, asserting sources are untouched.
    - `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test`.
@@ -64,7 +64,7 @@ plan; the issue IDs below are the durable source of truth.
 ## Explicit non-goals (v0.1)
 
 * Mount management (SMB/NFS) — host responsibility.
-* Multi-user concurrent writers — single planner/executor process owns the state dir.
+* Multi-user concurrent writers — single planner/executor process owns the work dir and archive metadata.
 * Mandatory FFmpeg or model downloads — optional features only.
 * Video perceptual dedupe without the optional FFmpeg feature.
 * Metadata write-back before the dedicated writer lands — policy + config only.

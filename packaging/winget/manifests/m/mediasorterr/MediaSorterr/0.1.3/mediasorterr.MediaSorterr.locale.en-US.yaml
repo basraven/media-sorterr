@@ -10,7 +10,7 @@ PackageUrl: https://github.com/basraven/media-sorterr
 License: GPL-3.0-only
 LicenseUrl: https://github.com/basraven/media-sorterr/blob/main/LICENSE
 ShortDescription: Self-hosted media sorter with an approval workflow and embedded web console.
-Description: Read-only analysis, review and approval, then verified copy or move with rollback ledgers. Optional place-aware labels, archive deduplication, quarantine, and cancellable jobs.
+Description: Read-only analysis, review and approval, then verified copy or move with rollback run records. Optional place-aware labels, archive deduplication, quarantine, and cancellable jobs.
 Tags:
   - media-organizer
   - photo-manager

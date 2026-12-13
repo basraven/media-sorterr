@@ -53,7 +53,7 @@ struct TransferJob {
 
 #[derive(Debug)]
 struct TransferOutcome {
-    status: LedgerItemStatus,
+    status: RunItemStatus,
     destination: PathBuf,
     source_sha256: String,
     destination_sha256: Option<String>,
@@ -64,14 +64,14 @@ struct TransferOutcome {
 
 impl Engine {
     /// Commit 2: execute only approved items, verify every transfer, and update the
-    /// ledger atomically after each file. The plan must be in `approved`.
+    /// run atomically after each file. The plan must be in `approved`.
     pub async fn execute<F>(
         &self,
         batch_id: &str,
         mode_override: Option<TransferMode>,
         dry_run: bool,
         progress: F,
-    ) -> Result<Ledger>
+    ) -> Result<RunRecord>
     where
         F: Fn(ExecutionProgress) + Send + Sync,
     {
@@ -93,7 +93,7 @@ impl Engine {
         dry_run: bool,
         progress: F,
         cancel: CancelToken,
-    ) -> Result<Ledger>
+    ) -> Result<RunRecord>
     where
         F: Fn(ExecutionProgress) + Send + Sync,
     {
@@ -108,8 +108,8 @@ impl Engine {
                 plan.status
             );
         }
-        if self.state.ledger_exists(batch_id) {
-            bail!("batch {batch_id} already has a ledger; roll it back instead of executing twice");
+        if self.state.run_exists(batch_id) {
+            bail!("batch {batch_id} already has a run record; roll it back instead of executing twice");
         }
         let archive_root = std::path::absolute(&plan.archive_root)
             .with_context(|| format!("resolve {}", plan.archive_root.display()))?;
@@ -179,33 +179,33 @@ impl Engine {
         let now = Utc::now();
 
         if dry_run {
-            let mut ledger = build_ledger(batch_id, batch_default_mode, &archive_root, &jobs, now);
+            let mut run = build_run(batch_id, batch_default_mode, &archive_root, &jobs, now);
             for job in &jobs {
                 let transfer_job = make_transfer_job(&self.config, &archive_root, job);
                 let outcome =
                     tokio::task::spawn_blocking(move || transfer_one(&transfer_job, true))
                         .await
                         .context("dry-run task failed")?;
-                if let Some(entry) = ledger.items.iter_mut().find(|e| e.item_id == job.item_id) {
+                if let Some(entry) = run.items.iter_mut().find(|e| e.item_id == job.item_id) {
                     entry.destination_path = outcome.destination;
                     entry.status = if outcome.error.is_some() {
-                        LedgerItemStatus::Failed
+                        RunItemStatus::Failed
                     } else {
-                        LedgerItemStatus::Pending
+                        RunItemStatus::Pending
                     };
                     entry.error = outcome.error;
                 }
             }
-            ledger.status = LedgerStatus::Executing;
-            return Ok(ledger);
+            run.status = RunStatus::Executing;
+            return Ok(run);
         }
 
         plan.status = PlanStatus::Executing;
         plan.updated_at = now;
         self.state.save_plan(&plan)?;
 
-        let mut ledger = build_ledger(batch_id, batch_default_mode, &archive_root, &jobs, now);
-        self.state.save_ledger(&ledger)?;
+        let mut run = build_run(batch_id, batch_default_mode, &archive_root, &jobs, now);
+        self.state.save_run(&run)?;
         let mut archive_index = self.state.load_archive_index()?;
 
         let mut processed = 0usize;
@@ -262,7 +262,7 @@ impl Engine {
             let mut sidecar_error = None;
             if matches!(
                 outcome.status,
-                LedgerItemStatus::Copied | LedgerItemStatus::Moved | LedgerItemStatus::Verified
+                RunItemStatus::Copied | RunItemStatus::Moved | RunItemStatus::Verified
             ) {
                 if let Some(data) = &job.sidecar {
                     let destination = outcome.destination.clone();
@@ -297,7 +297,7 @@ impl Engine {
                 });
             }
 
-            if let Some(entry) = ledger.items.iter_mut().find(|e| e.item_id == job.item_id) {
+            if let Some(entry) = run.items.iter_mut().find(|e| e.item_id == job.item_id) {
                 entry.destination_path = outcome.destination.clone();
                 if !outcome.source_sha256.is_empty() {
                     entry.source_sha256 = outcome.source_sha256.clone();
@@ -310,24 +310,24 @@ impl Engine {
                 entry.finished_at = Some(outcome.finished_at);
             }
             processed = pos + 1;
-            self.state.save_ledger(&ledger)?;
+            self.state.save_run(&run)?;
             self.state.save_archive_index(&archive_index)?;
             if let Some(err) = &outcome.error {
                 tracing::warn!(item = %job.item_id, error = %err, "transfer failed");
             }
         }
 
-        ledger.recompute_status();
-        if cancelled && ledger.status == LedgerStatus::Executing {
+        run.recompute_status();
+        if cancelled && run.status == RunStatus::Executing {
             // Cancellation before the first transfer leaves every item pending;
-            // mark the ledger terminal so it does not look like it is still running.
-            ledger.status = LedgerStatus::Failed;
+            // mark the run terminal so it does not look like it is still running.
+            run.status = RunStatus::Failed;
         }
-        self.state.save_ledger(&ledger)?;
-        plan.status = match ledger.status {
-            LedgerStatus::Completed => PlanStatus::Completed,
-            LedgerStatus::PartiallyCompleted => PlanStatus::PartiallyCompleted,
-            LedgerStatus::Failed => PlanStatus::Failed,
+        self.state.save_run(&run)?;
+        plan.status = match run.status {
+            RunStatus::Completed => PlanStatus::Completed,
+            RunStatus::PartiallyCompleted => PlanStatus::PartiallyCompleted,
+            RunStatus::Failed => PlanStatus::Failed,
             _ => PlanStatus::Failed,
         };
         plan.updated_at = Utc::now();
@@ -336,12 +336,12 @@ impl Engine {
             "batch_executed",
             Some(batch_id),
             serde_json::json!({
-                "status": ledger.status,
-                "mode": ledger.mode,
-                "items": ledger.items.len(),
+                "status": run.status,
+                "mode": run.mode,
+                "items": run.items.len(),
                 "processed": processed,
                 "cancelled": cancelled,
-                "failures": ledger.items.iter().filter(|i| i.status == LedgerItemStatus::Failed).count(),
+                "failures": run.items.iter().filter(|i| i.status == RunItemStatus::Failed).count(),
             }),
         )?;
         if cancelled {
@@ -354,28 +354,28 @@ impl Engine {
                 done: processed,
                 total,
                 message: format!(
-                    "execution cancelled after {processed}/{total} items; partial ledger saved"
+                    "execution cancelled after {processed}/{total} items; partial run record saved"
                 ),
                 current_source: None,
                 current_destination: None,
             });
             bail!(
-                "cancelled by user after {processed} of {total} items; the partial ledger is \
+                "cancelled by user after {processed} of {total} items; the partial run record is \
                  saved and rollback is available"
             );
         }
         progress(ExecutionProgress {
             done: total,
             total,
-            message: format!("execution finished: {:?}", ledger.status),
+            message: format!("execution finished: {:?}", run.status),
             current_source: None,
             current_destination: None,
         });
-        Ok(ledger)
+        Ok(run)
     }
 
-    /// Undo a batch from its ledger. Every deletion/restoration is hash-verified.
-    pub async fn rollback<F>(&self, batch_id: &str, progress: F) -> Result<Ledger>
+    /// Undo a batch from its run. Every deletion/restoration is hash-verified.
+    pub async fn rollback<F>(&self, batch_id: &str, progress: F) -> Result<RunRecord>
     where
         F: Fn(ExecutionProgress) + Send + Sync,
     {
@@ -389,20 +389,20 @@ impl Engine {
         batch_id: &str,
         progress: F,
         cancel: CancelToken,
-    ) -> Result<Ledger>
+    ) -> Result<RunRecord>
     where
         F: Fn(ExecutionProgress) + Send + Sync,
     {
         crate::cancel::check(&cancel)?;
         let _guard = self.mutation_lock.lock().await;
         crate::cancel::check(&cancel)?;
-        let mut ledger = self.state.load_ledger(batch_id)?;
-        if ledger.status == LedgerStatus::RolledBack {
+        let mut run = self.state.load_run(batch_id)?;
+        if run.status == RunStatus::RolledBack {
             bail!("batch {batch_id} is already rolled back");
         }
-        let archive_root = std::path::absolute(&ledger.archive_root)
-            .with_context(|| format!("resolve {}", ledger.archive_root.display()))?;
-        let total = ledger.items.len();
+        let archive_root = std::path::absolute(&run.archive_root)
+            .with_context(|| format!("resolve {}", run.archive_root.display()))?;
+        let total = run.items.len();
         let mut archive_index = self.state.load_archive_index()?;
         let mut record = RollbackRecord {
             requested_at: Utc::now(),
@@ -410,7 +410,7 @@ impl Engine {
             entries: Vec::new(),
         };
 
-        let mut item_indices: Vec<usize> = (0..ledger.items.len()).collect();
+        let mut item_indices: Vec<usize> = (0..run.items.len()).collect();
         item_indices.reverse();
         let mut cancelled = false;
         for (pos, idx) in item_indices.iter().enumerate() {
@@ -418,7 +418,7 @@ impl Engine {
                 cancelled = true;
                 break;
             }
-            let entry = ledger.items[*idx].clone();
+            let entry = run.items[*idx].clone();
             progress(ExecutionProgress {
                 done: pos,
                 total,
@@ -435,10 +435,10 @@ impl Engine {
             });
             let outcome = if matches!(
                 entry.status,
-                LedgerItemStatus::Copied
-                    | LedgerItemStatus::Moved
-                    | LedgerItemStatus::Verified
-                    | LedgerItemStatus::RolledBack
+                RunItemStatus::Copied
+                    | RunItemStatus::Moved
+                    | RunItemStatus::Verified
+                    | RunItemStatus::RolledBack
             ) {
                 let e = entry.clone();
                 let root = archive_root.clone();
@@ -447,7 +447,7 @@ impl Engine {
                     .context("rollback task failed")?
             } else {
                 RollbackOutcome {
-                    status: if entry.status == LedgerItemStatus::SkippedDuplicate {
+                    status: if entry.status == RunItemStatus::SkippedDuplicate {
                         "skipped (pre-existing duplicate)".into()
                     } else {
                         format!("skipped ({:?})", entry.status)
@@ -458,7 +458,7 @@ impl Engine {
             if outcome.error.is_none()
                 && (outcome.status.starts_with("restored") || outcome.status.starts_with("removed"))
             {
-                ledger.items[*idx].status = LedgerItemStatus::RolledBack;
+                run.items[*idx].status = RunItemStatus::RolledBack;
                 archive_index
                     .entries
                     .retain(|_, e| e.path != entry.destination_path);
@@ -470,7 +470,7 @@ impl Engine {
                 status: outcome.status,
                 error: outcome.error,
             });
-            self.state.save_ledger(&ledger)?;
+            self.state.save_run(&run)?;
             self.state.save_archive_index(&archive_index)?;
         }
 
@@ -480,14 +480,14 @@ impl Engine {
             .iter()
             .filter(|e| e.status.starts_with("failed"))
             .count();
-        ledger.rollback = Some(record);
-        ledger.status = if failures == 0 && !cancelled {
-            LedgerStatus::RolledBack
+        run.rollback = Some(record);
+        run.status = if failures == 0 && !cancelled {
+            RunStatus::RolledBack
         } else {
-            LedgerStatus::PartiallyRolledBack
+            RunStatus::PartiallyRolledBack
         };
-        ledger.updated_at = Utc::now();
-        self.state.save_ledger(&ledger)?;
+        run.updated_at = Utc::now();
+        self.state.save_run(&run)?;
         if let Ok(mut plan) = self.state.load_plan(batch_id) {
             plan.status = if failures == 0 && !cancelled {
                 PlanStatus::RolledBack
@@ -501,10 +501,10 @@ impl Engine {
             "batch_rolled_back",
             Some(batch_id),
             serde_json::json!({
-                "status": ledger.status,
+                "status": run.status,
                 "failures": failures,
                 "cancelled": cancelled,
-                "entries": ledger.rollback.as_ref().map(|r| r.entries.len()).unwrap_or(0),
+                "entries": run.rollback.as_ref().map(|r| r.entries.len()).unwrap_or(0),
             }),
         )?;
         if cancelled {
@@ -513,24 +513,24 @@ impl Engine {
         progress(ExecutionProgress {
             done: total,
             total,
-            message: format!("rollback finished: {:?}", ledger.status),
+            message: format!("rollback finished: {:?}", run.status),
             current_source: None,
             current_destination: None,
         });
-        Ok(ledger)
+        Ok(run)
     }
 }
 
-fn build_ledger(
+fn build_run(
     batch_id: &str,
     mode: TransferMode,
     archive_root: &Path,
     jobs: &[ApprovedJob],
     now: chrono::DateTime<Utc>,
-) -> Ledger {
+) -> RunRecord {
     let items = jobs
         .iter()
-        .map(|job| LedgerItem {
+        .map(|job| RunItem {
             item_id: job.item_id.clone(),
             source_path: job.source.clone(),
             destination_path: job.destination.clone(),
@@ -539,19 +539,19 @@ fn build_ledger(
             source_sha256: job.expected_sha256.clone(),
             destination_sha256: None,
             sidecar_path: None,
-            status: LedgerItemStatus::Pending,
+            status: RunItemStatus::Pending,
             error: None,
             started_at: None,
             finished_at: None,
         })
         .collect();
-    Ledger {
-        schema_version: LEDGER_SCHEMA_VERSION,
+    RunRecord {
+        schema_version: RUN_SCHEMA_VERSION,
         batch_id: batch_id.to_string(),
         created_at: now,
         updated_at: now,
         mode,
-        status: LedgerStatus::Executing,
+        status: RunStatus::Executing,
         archive_root: archive_root.to_path_buf(),
         items,
         rollback: None,
@@ -579,7 +579,7 @@ fn make_transfer_job(
 fn transfer_one(job: &TransferJob, dry_run: bool) -> TransferOutcome {
     let started_at = Utc::now();
     let fail = |error: String| TransferOutcome {
-        status: LedgerItemStatus::Failed,
+        status: RunItemStatus::Failed,
         destination: job.destination.clone(),
         source_sha256: String::new(),
         destination_sha256: None,
@@ -622,7 +622,7 @@ fn transfer_one(job: &TransferJob, dry_run: bool) -> TransferOutcome {
         Ok(Resolved::Free(path)) => path,
         Ok(Resolved::Duplicate { path, sha }) => {
             return TransferOutcome {
-                status: LedgerItemStatus::SkippedDuplicate,
+                status: RunItemStatus::SkippedDuplicate,
                 destination: path,
                 source_sha256: source_sha,
                 destination_sha256: Some(sha),
@@ -635,7 +635,7 @@ fn transfer_one(job: &TransferJob, dry_run: bool) -> TransferOutcome {
     };
     if dry_run {
         return TransferOutcome {
-            status: LedgerItemStatus::Pending,
+            status: RunItemStatus::Pending,
             destination,
             source_sha256: source_sha,
             destination_sha256: None,
@@ -649,7 +649,7 @@ fn transfer_one(job: &TransferJob, dry_run: bool) -> TransferOutcome {
         TransferMode::Copy => {
             match copy_verify(&job.source, &destination, &source_sha, job.preserve_mtime) {
                 Ok(()) => TransferOutcome {
-                    status: LedgerItemStatus::Copied,
+                    status: RunItemStatus::Copied,
                     destination,
                     source_sha256: source_sha.clone(),
                     destination_sha256: Some(source_sha),
@@ -669,7 +669,7 @@ fn transfer_one(job: &TransferJob, dry_run: bool) -> TransferOutcome {
             }
             match fs::rename(&job.source, &destination) {
                 Ok(()) => TransferOutcome {
-                    status: LedgerItemStatus::Moved,
+                    status: RunItemStatus::Moved,
                     destination,
                     source_sha256: source_sha.clone(),
                     destination_sha256: Some(source_sha),
@@ -682,7 +682,7 @@ fn transfer_one(job: &TransferJob, dry_run: bool) -> TransferOutcome {
                     match copy_verify(&job.source, &destination, &source_sha, job.preserve_mtime) {
                         Ok(()) => match fs::remove_file(&job.source) {
                             Ok(()) => TransferOutcome {
-                                status: LedgerItemStatus::Moved,
+                                status: RunItemStatus::Moved,
                                 destination,
                                 source_sha256: source_sha.clone(),
                                 destination_sha256: Some(source_sha),
@@ -692,7 +692,7 @@ fn transfer_one(job: &TransferJob, dry_run: bool) -> TransferOutcome {
                             },
                             Err(remove_err) => TransferOutcome {
                                 // Destination is verified, source remains: recoverable as copy.
-                                status: LedgerItemStatus::Copied,
+                                status: RunItemStatus::Copied,
                                 destination,
                                 source_sha256: source_sha.clone(),
                                 destination_sha256: Some(source_sha),
@@ -984,7 +984,7 @@ struct RollbackOutcome {
     error: Option<String>,
 }
 
-fn rollback_one(entry: &LedgerItem, archive_root: &Path) -> RollbackOutcome {
+fn rollback_one(entry: &RunItem, archive_root: &Path) -> RollbackOutcome {
     let fail = |error: String| RollbackOutcome {
         status: "failed".into(),
         error: Some(error),
@@ -994,7 +994,7 @@ fn rollback_one(entry: &LedgerItem, archive_root: &Path) -> RollbackOutcome {
         .as_deref()
         .or((!entry.source_sha256.is_empty()).then_some(entry.source_sha256.as_str()))
     else {
-        return fail("ledger has no checksum to verify".into());
+        return fail("run record has no checksum to verify".into());
     };
     if !entry.destination_path.exists() {
         return RollbackOutcome {
@@ -1025,7 +1025,7 @@ fn rollback_one(entry: &LedgerItem, archive_root: &Path) -> RollbackOutcome {
                 Ok(sha) if sha == expected => {}
                 Ok(_) => {
                     return fail(
-                        "copy-mode source exists but differs from the ledger; refusing to delete \
+                        "copy-mode source exists but differs from the run record; refusing to delete \
                          the archived copy"
                             .into(),
                     );
@@ -1122,7 +1122,7 @@ fn prune_empty_parents(path: &Path, root: &Path) {
     }
 }
 
-fn remove_sidecar(entry: &LedgerItem) {
+fn remove_sidecar(entry: &RunItem) {
     let Some(sidecar) = &entry.sidecar_path else {
         return;
     };
@@ -1138,7 +1138,7 @@ fn remove_sidecar(entry: &LedgerItem) {
     }
 }
 
-fn restore_sidecar(entry: &LedgerItem) {
+fn restore_sidecar(entry: &RunItem) {
     let Some(sidecar) = &entry.sidecar_path else {
         return;
     };

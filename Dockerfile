@@ -12,11 +12,11 @@ FROM alpine:3.20
 RUN apk add --no-cache ca-certificates tzdata
 COPY --from=build /src/target/release/media-sorterr /usr/local/bin/media-sorterr
 RUN addgroup -S media && adduser -S -G media media \
-    && mkdir -p /state /incoming /archive \
-    && chown -R media:media /state /incoming /archive
+    && mkdir -p /incoming /archive \
+    && chown -R media:media /incoming /archive
 USER media
 EXPOSE 8787
-VOLUME ["/state", "/incoming", "/archive"]
+VOLUME ["/incoming", "/archive"]
 HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://127.0.0.1:8787/api/health >/dev/null || exit 1
 ENTRYPOINT ["media-sorterr"]
 CMD ["serve"]

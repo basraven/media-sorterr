@@ -14,7 +14,7 @@
                                       Web GUI review / edit / deny / approve
                                               │
               ┌──────────────────────────── Commit 2 (explicit approval) ────────────────────┐
-              │ execute approved items only → copy/rename → verify → ledger → archive index   │
+              │ execute approved items only → copy/rename → verify → run record → archive index   │
               └───────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -23,7 +23,7 @@
   where every executable item carries an explicit `approved` decision).
 * The executor re-hashes each source immediately before transferring. If the source
   changed since analysis, the item fails rather than archiving unknown bytes.
-* Every approved execution writes an immutable-ish JSON ledger that is updated
+* Every approved execution writes a JSON run record that is updated
   atomically after each item, so a crash cannot lose the record of what moved.
 
 ## 2. Workspace / crate layout
@@ -35,7 +35,7 @@ media-sorterr/
 │   ├── core/                      # media-sorterr-core — no HTTP, no UI, no I/O policy leaks
 │   │   └── src/
 │   │       ├── config.rs          # TOML/env schema, defaults, validation
-│   │       ├── types.rs           # MediaMetadata, plan, cluster, ledger, decisions
+│   │       ├── types.rs           # MediaMetadata, plan, cluster, run record, decisions
 │   │       ├── error.rs
 │   │       ├── pathfmt.rs         # tokens, sanitization, collision suffixes
 │   │       ├── settling.rs        # persisted partial-write guard
@@ -43,7 +43,7 @@ media-sorterr/
 │   │       ├── cluster.rs         # time/GPS + scene-change clustering, evidence, confidence
 │   │       ├── planner.rs         # analysis orchestration + plan construction
 │   │       ├── executor.rs        # EXDEV-safe copy/move, verify, rollback
-│   │       ├── store.rs           # atomic JSON state, plans, ledgers, archive index
+│   │       ├── store.rs           # atomic JSON state, plans, run records, archive index
 │   │       ├── hash.rs            # streaming SHA-256
 │   │       └── traits.rs          # MediaProbe / InferenceBackend / Geocoder
 │   ├── media/                     # media-sorterr-media — format + visual + enrichment adapters
@@ -75,14 +75,15 @@ media-sorterr/
 Why a workspace instead of one crate:
 
 * `core` is testable without `tokio`, HTTP, or media decoders. It owns the safety
-  invariants (approval gate, ledger, EXDEV fallback, path sanitization).
+  invariants (approval gate, run record, EXDEV fallback, path sanitization).
 * `media` can degrade independently (pure Rust now, optional FFmpeg/ONNX later)
   without changing planner or executor contracts.
 * `server` is optional for library/CLI users; the embedded UI is plain files.
 * `cli` is the only binary and wires feature flags (e.g. `--features onnx`).
 
-There is no service mesh, no database server, and no prerequisite sidecar. State is
-JSON/NDJSON under `paths.state_dir`; the only network calls are opt-in (Nominatim,
+There is no service mesh, no database server, and no prerequisite sidecar. Durable
+state lives with the archive as JSON; disposable plans and caches live under
+`paths.work_dir`. The only network calls are opt-in (Nominatim,
 ntfy, remote inference, Authentik reverse proxy) and failures never block local
 analysis or transfers.
 
@@ -106,7 +107,7 @@ See `config/example.toml` for the full annotated schema. Key sections:
 | Section | Purpose |
 | --- | --- |
 | `[server]` | bind address, public base URL, request body limits |
-| `[paths]` | landing zone, archive root, state dir |
+| `[paths]` | landing zone, archive root, work dir |
 | `[scan]` | extensions, recursion, hidden-file policy, settling window |
 | `[clustering]` | event gap, scene/semantic split thresholds, spatial split, extrapolation switches, default UTC offset |
 | `[folders]` | folder/filename templates, sanitization limits, collision policy |
@@ -154,21 +155,33 @@ CPU-only box with no model download at startup.
 
 ## 4. On-disk state and formats
 
+Durable, archive-owned data (travels with the archive):
+
 ```
-<state_dir>/
+<archive_root>/.media-sorterr/
+├── runs/<batch_id>.json       # Commit 2 audit + rollback source of truth
+├── settings.toml              # Web GUI-edited config; applied after TOML/env
+└── quarantine/<batch>/…       # archive-dedup quarantine (media, rollbackable)
+```
+
+Disposable work directory (`paths.work_dir`, OS temp by default; safe to delete):
+
+```
+<work_dir>/
 ├── observations.json          # settling guard (path, size, mtime, first/last seen)
 ├── archive-index.json         # sha256 -> archived path/size/batch/item
 ├── archive-labels.json        # folder label -> sampled signatures/embeddings
 ├── geocode-cache.json         # rounded lat/lon -> place + fetched_at
 ├── plans/<batch_id>.json      # Commit 1 output; mutable during review only
-├── ledgers/<batch_id>.json    # Commit 2 audit + rollback source of truth
-├── settings.override.toml     # Web GUI-edited config; applied after TOML/env
-└── events.ndjson              # append-only audit trail (scan/approve/execute/rollback/cancel)
+├── events.ndjson              # append-only audit trail (disposable)
+└── thumbnails/                # preview cache
 ```
 
 All JSON writes are **atomic**: serialize to `<name>.tmp-<pid>`, fsync, rename over the
-target (same directory), then fsync the directory on Unix. Plans and ledgers are
-pretty-printed for human inspection; event logs are NDJSON.
+target (same directory), then fsync the directory on Unix. Plans and run records are
+pretty-printed for human inspection; event logs are NDJSON. Analysis never writes
+into the archive; run records are created only by Commit 2, while settings saves
+write only `settings.toml`.
 
 ### Analysis plan (Commit 1)
 
@@ -251,14 +264,14 @@ Commit 2 will use.
 ### Archive-side dedup plans (`kind = "archive_dedup"`)
 
 The archive is analyzed read-only and produces the **same** `AnalysisPlan` shape,
-which lets it reuse the approval gate, executor, ledger, and rollback:
+which lets it reuse the approval gate, executor, run record, and rollback:
 
 * `clusters` are duplicate groups; their `warnings` carry the keeper path.
 * `items` contain only non-keepers. `duplicate.of_path` points at the keeper.
 * `target_dir`/`target_name` overrides point inside
   `<archive_root>/<archive_dedup.quarantine_dir>/<batch_id>/<original relative path>`.
 * execution mode is fixed to `move`; approved files are quarantined, never
-  deleted. The ledger restores them on rollback.
+  deleted. The run record restores them on rollback.
 * quarantine paths are excluded from future archive scans and the archive index.
 * keeper policy: `oldest`, `newest`, `largest`, `shortest_path`.
 * perceptual comparison is bounded by `max_perceptual_compare`; beyond that the
@@ -267,7 +280,7 @@ which lets it reuse the approval gate, executor, ledger, and rollback:
 This is still two commits: scanning writes only the draft plan; nothing is moved
 until the reviewer approves the plan and chooses **Execute**.
 
-### Ledger / rollback manifest (Commit 2)
+### Run record / rollback manifest (Commit 2)
 
 ```jsonc
 {
@@ -299,13 +312,13 @@ until the reviewer approves the plan and chooses **Execute**.
 
 Rollback rules:
 
-* `copy`: require destination hash to match the ledger, then delete the created copy;
+* `copy`: require destination hash to match the run record, then delete the created copy;
   never touch the source.
 * `move`: require destination hash, restore to the original source path (rename, or
   copy+verify+delete across devices). If the source path is occupied by identical
   bytes, remove the archive copy; if occupied by different bytes, fail that entry.
 * A single mismatched/absent file never aborts the whole rollback; each entry records
-  `rolled_back` or `failed`, and the ledger status becomes `partially_completed`.
+  `rolled_back` or `failed`, and the run record status becomes `partially_completed`.
 
 ### Cross-filesystem moves (`EXDEV`)
 
@@ -384,7 +397,7 @@ Read-only enrichment (always part of Commit 1):
 7. Optional local visual analysis → activity candidates + dHash + scene signature.
 8. Archive-label learning (`[archive_learning]`): sample a few representative
    files per archive folder, store their scene signatures in
-   `state_dir/archive-labels.json`, and vote for a folder label when a new cluster
+   `<work_dir>/archive-labels.json`, and vote for a folder label when a new cluster
    resembles that folder. Generic app-generated folder names are ignored. Labels
    learned this way use `ValueSource::ArchiveLabel` and include vote/similarity
    evidence in the plan.
@@ -394,7 +407,7 @@ Write-back (opt-in, Commit 2 only, `metadata.write_back = true`):
 * With `metadata.sidecar_xmp = true`, the executor writes an XMP sidecar next to
   each approved destination containing the selected inferred/overridden fields
   (`gps`, `capture_time`, `activity`, `city`, `country`, `make`, `model`). The
-  sidecar path is recorded in the ledger; rollback removes it (copy mode) or moves
+  sidecar path is recorded in the run record; rollback removes it (copy mode) or moves
   it back beside the restored source (move mode).
 * Rewriting original EXIF tags is not implemented; the config validates and warns
   if write-back is enabled without sidecar mode.
@@ -416,7 +429,7 @@ Write-back (opt-in, Commit 2 only, `metadata.write_back = true`):
 * **Archive dedup:** archive analysis groups exact SHA-256 duplicates and optional
   perceptual near-duplicates, chooses a keeper, and proposes the remaining copies
   for quarantine. It is a Commit 1 plan; approved items are moved to
-  `<archive_root>/<quarantine_dir>/<batch>`, ledgered, and rollback-restorable.
+  `<archive_root>/<quarantine_dir>/<batch>`, recorded, and rollback-restorable.
   Quarantine is excluded from scans/indexing. Deletion is intentionally not
   offered; operators can inspect and purge quarantine separately.
 
@@ -440,8 +453,8 @@ Write-back (opt-in, Commit 2 only, `metadata.write_back = true`):
 | `PATCH` | `/api/plans/:id/clusters/:cluster_id` | cluster label/decision/mode |
 | `POST` | `/api/plans/:id/approve` | approval gate (Commit 2 precondition) |
 | `POST` | `/api/plans/:id/execute` | Commit 2 as a background job |
-| `GET` | `/api/ledgers`, `/api/ledgers/:id` | transfer audit |
-| `POST` | `/api/ledgers/:id/rollback` | undo a batch |
+| `GET` | `/api/runs`, `/api/runs/:id` | transfer audit |
+| `POST` | `/api/runs/:id/rollback` | undo a batch |
 | `GET` | `/api/preview?path=…` | root-confined media preview (range-capable) |
 | `GET` | `/api/thumbnail?path=…&w=…` | cached, root-confined JPEG thumbnail |
 | `GET` | `/api/browse?root=landing\|archive&path=…` | root-confined tree |
@@ -474,10 +487,11 @@ directories are expected to be mounted by the host/container runtime.
 
 * Analysis failures are isolated per file (warning + low confidence), not fatal.
 * Plan writes are atomic; a crash leaves the previous plan intact.
-* Execution re-verifies source size/hash, writes a per-item ledger before/after each
+* Execution re-verifies source size/hash, writes a per-item run record before/after each
   transfer, and never removes a source before destination verification.
 * Duplicate/collision handling defaults to no-overwrite.
 * Rollback verifies content hashes before deleting or restoring.
 * ntfy and reverse geocoding are best-effort; network failures are logged and never
   block commit 1 or 2.
-* Jobs are in-process; a restart loses progress display but not plans/ledgers.
+* Jobs are in-process; a restart loses progress display. Run records live with the
+  archive; draft plans survive until the disposable work directory is cleaned.

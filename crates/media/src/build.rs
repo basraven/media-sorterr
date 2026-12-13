@@ -17,7 +17,7 @@ pub fn build_engine(config: Config) -> Result<Engine> {
     let geocoder: Arc<dyn Geocoder> = if config.geocoding.enabled {
         NominatimGeocoder::new(
             &config.geocoding,
-            config.paths.state_dir.join("geocode-cache.json"),
+            config.work_dir().join("geocode-cache.json"),
         )?
     } else {
         Arc::new(NoopGeocoder)

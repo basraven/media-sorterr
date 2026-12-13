@@ -3,8 +3,8 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.sh | bash
 #
-# Removes the executable from <prefix>/bin. Your config file and state directory
-# are left untouched.
+# Removes the executable from <prefix>/bin. Your config file and run
+# history are left untouched.
 #
 # Environment:
 #   PREFIX=/usr/local   prefix used during install (default: ~/.local)
@@ -37,4 +37,4 @@ case ":${PATH}:" in
     printf 'Remove this directory from PATH in your shell profile:\n\n  %s\n\n' "$dest"
     ;;
 esac
-printf 'Your config file and state directory were left untouched.\n'
+printf 'Your config file and run history were left untouched.\n'

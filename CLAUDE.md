@@ -34,7 +34,8 @@ dataset (`.local/`, `test-content/`, `target/` are gitignored).
 - `crates/cli` — `serve`, `scan`, `scan-archive`, `approve`, `execute`,
   `rollback`, `config`.
 - `ui/` — dependency-free HTML/CSS/JS embedded in the binary; no build step.
-- State: plans and ledgers are JSON under `state_dir`; there is no database.
+- State: plans and caches live in a disposable work directory; run records and UI
+  settings live in `<archive>/.media-sorterr/`. There is no database.
 - Safety invariants: analysis is read-only, execution requires an approved plan,
   sources are re-hashed before transfer, archives are quarantined not deleted.
 

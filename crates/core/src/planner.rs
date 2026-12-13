@@ -108,7 +108,7 @@ impl Engine {
         inference: Arc<dyn InferenceBackend>,
         geocoder: Arc<dyn Geocoder>,
     ) -> Result<Self> {
-        let state = StateStore::new(config.paths.state_dir.clone());
+        let state = StateStore::from_config(&config);
         state.ensure()?;
         Ok(Self {
             config,

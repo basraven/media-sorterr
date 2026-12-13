@@ -2,7 +2,7 @@
 //!
 //! This is deliberately a **Commit 1** operation: it only reads the archive and
 //! writes a draft plan. Execution goes through the same approval gate, executor,
-//! ledger, and rollback machinery as landing-zone imports. Approved duplicates
+//! run records, and rollback machinery as landing-zone imports. Approved duplicates
 //! are moved (not deleted) into a quarantine directory inside the archive.
 
 use std::collections::{BTreeMap, HashMap};
@@ -569,6 +569,7 @@ fn scan_archive_files(
 ) -> Result<Vec<ArchiveFile>> {
     let root = root.to_path_buf();
     let quarantine = quarantine.to_path_buf();
+    let metadata = root.join(crate::config::ARCHIVE_METADATA_DIR);
     let mut out = Vec::new();
     let walker = WalkDir::new(&root)
         .follow_links(false)
@@ -578,7 +579,7 @@ fn scan_archive_files(
                 return true;
             }
             let path = entry.path();
-            if path.starts_with(&quarantine) {
+            if path.starts_with(&metadata) || path.starts_with(&quarantine) {
                 return false;
             }
             if let Some(name) = entry.file_name().to_str() {

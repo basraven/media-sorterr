@@ -149,7 +149,7 @@ pub async fn thumbnail(
         return Err(ApiError::bad_request("thumbnail path is not a file"));
     }
     let width = query.w.unwrap_or(320).clamp(64, 640);
-    let cache_dir = state.config().paths.state_dir.join("thumbnails");
+    let cache_dir = state.config().work_dir().join("thumbnails");
     let cache_key = {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         canonical.hash(&mut hasher);

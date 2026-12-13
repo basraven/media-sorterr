@@ -6,7 +6,7 @@
 
 - [ ] Analysis remains read-only
 - [ ] Execution still requires an approved plan and verified sources
-- [ ] Rollback/ledger behavior unchanged or covered by tests
+- [ ] Rollback/run record behavior unchanged or covered by tests
 
 ## Testing
 

@@ -5,9 +5,10 @@ crash reporting, or advertising.
 
 ## Data it stores
 
-Plans, ledgers, caches, settings, and logs are written only to the configured
-`state_dir` on the machine running the service. The operator controls that
-directory and its backups.
+Plans, caches, and thumbnails are written to a disposable work directory (the OS
+temp directory by default). Run records and web-console settings are written to
+`<archive_root>/.media-sorterr/` on the machine running the service. Logs go to
+stderr. The operator controls these locations and their backups.
 
 ## Network connections
 

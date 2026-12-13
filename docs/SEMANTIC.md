@@ -83,7 +83,7 @@ If either item lacks an embedding, the 4×4 scene signature is used instead.
 
 The archive already contains the user’s manual event names as folder names. With
 `[archive_learning]` enabled, media-sorterr samples a few representative files
-per folder, stores their embeddings in `state_dir/archive-labels.json`, and votes
+per folder, stores their embeddings in `<work_dir>/archive-labels.json`, and votes
 for a folder label when a new cluster resembles it.
 
 ```toml

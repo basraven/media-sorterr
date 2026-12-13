@@ -261,7 +261,7 @@ mod tests {
         let mut config = Config::default();
         config.paths.landing_zone = dir.to_path_buf();
         config.paths.archive_root = dir.join("archive");
-        config.paths.state_dir = dir.join("state");
+        config.paths.work_dir = Some(dir.join("work"));
         config.scan.settle_window_secs = 0;
         config.scan.settle_max_wait_secs = 0;
         config

@@ -59,7 +59,7 @@ $env:MEDIA_SORTER_INSTALL_DIR = "C:\Tools\media-sorterr"
 irm https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.ps1 | iex
 ```
 
-Your config file and state directory are left untouched.
+Your config file and run history are left untouched.
 
 ### Manual ZIP
 
@@ -114,13 +114,23 @@ curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/uninsta
 ```
 
 If you added `~/.local/bin` to your `PATH` yourself, remove that entry from your
-shell profile. Your config file and state directory are left untouched.
+shell profile. Your config file and run history are left untouched.
 
 The equivalent manual removal is:
 
 ```bash
 rm -f "$HOME/.local/bin/media-sorterr"
 ```
+
+## First run
+
+After installing, `media-sorterr serve` starts the console at
+<http://127.0.0.1:8787>. With no `media-sorterr.toml` in the current directory it
+uses `./landing` and `./archive`, and creates the landing zone on startup. Plans
+and caches go to a disposable folder under the OS temp directory; run records and
+UI settings are written to `<archive>/.media-sorterr/`. Choose real folders in
+**Settings**, or copy the sample config and pass `--config` (see
+[GETTING_STARTED.md](GETTING_STARTED.md#2-create-a-configuration)).
 
 ## Container
 
@@ -129,15 +139,14 @@ docker run --rm -p 8888:8787 \
   -v "$PWD/config:/config:ro" \
   -v /srv/incoming:/incoming \
   -v /srv/archive:/archive \
-  -v media-sorterr-state:/state \
   -e MEDIA_SORTER_CONFIG=/config/docker.toml \
   ghcr.io/basraven/media-sorterr:latest
 ```
 
 Stop and remove the container when done (`docker rm <container>`; use `--rm` as
-above to have Docker remove it automatically). To remove the image and state:
-`docker rmi ghcr.io/basraven/media-sorterr:latest` and
-`docker volume rm media-sorterr-state`. Mounted config and media directories are
+above to have Docker remove it automatically). To remove the image:
+`docker rmi ghcr.io/basraven/media-sorterr:latest`. Run records live inside the
+archive at `<archive>/.media-sorterr/`; mounted config and media directories are
 never deleted by Docker.
 
 ## Verifying downloads
