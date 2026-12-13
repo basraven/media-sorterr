@@ -50,10 +50,15 @@ settings: default workflow permissions = read, "Allow GitHub Actions to create a
 approve pull requests" = enabled. Without the secret, release PRs run with
 `GITHUB_TOKEN`: CI needs manual approval and artifacts require `workflow_dispatch`.
 
-Optional Windows signing uses `WINDOWS_CERTIFICATE` (base64 PFX) and
-`WINDOWS_CERTIFICATE_PASSWORD`. Without them the executable is unsigned and
-SmartScreen warns; do not "fix" that by disabling checks or shrinking the warning
-text — document it and use an Authenticode certificate.
+Windows signing is SignPath-first: `SIGNPATH_API_TOKEN` plus the
+`SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`,
+`SIGNPATH_SIGNING_POLICY_SLUG`, and `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG`
+variables. The PFX secrets (`WINDOWS_CERTIFICATE` base64 +
+`WINDOWS_CERTIFICATE_PASSWORD`) are a fallback. Without either the executable is
+unsigned and SmartScreen warns; do not "fix" that by disabling checks. Microsoft
+removed the EV SmartScreen bypass in 2024. Winget updates run through
+`winget.yml` and require `WINGET_TOKEN` after the first manual
+`BasRaven.MediaSorterr` submission.
 
 History rewrites and force-pushed tags are forbidden except on an explicit
 privacy/security request from the user. When doing one: preserve uncommitted work,

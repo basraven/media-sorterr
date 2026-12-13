@@ -88,13 +88,14 @@ in `release-plz.toml` (`release_commits`); update both together.
    - CI on the release PR may wait for manual approval;
    - the tag is created but `release-artifacts` must be dispatched manually.
 
-3. **Optional Windows code signing**  
-   Add repository secrets `WINDOWS_CERTIFICATE` (base64-encoded PFX) and
-   `WINDOWS_CERTIFICATE_PASSWORD`. The release workflow then signs
-   `media-sorterr.exe` with SHA-256 and a timestamp before packaging. Without
-   these secrets, Windows builds stay unsigned and SmartScreen warns until the
-   binary earns reputation (EV certificates are trusted immediately; OV
-   certificates build reputation over time).
+3. **Windows code signing**  
+   Preferred: apply to [SignPath Foundation](https://signpath.io/solutions/open-source-community)
+   and set `SIGNPATH_API_TOKEN` plus the `SIGNPATH_*` repository variables. See
+   [SIGNING.md](SIGNING.md).  
+   Fallback: `WINDOWS_CERTIFICATE` (base64 PFX) and
+   `WINDOWS_CERTIFICATE_PASSWORD`.  
+   SmartScreen reputation builds for OV and EV alike; Microsoft removed the EV
+   bypass in August 2024. Unsigned builds keep warning.
 
 4. **Enable private vulnerability reporting**  
    Settings → Security → Advisories.
@@ -141,6 +142,14 @@ Without a PAT, the release workflow dispatches `release-artifacts.yml` itself
 after tagging, so binaries are still built automatically. If that dispatch ever
 fails, open **Actions → release artifacts → Run workflow**, enter the tag (for
 example `v0.2.0`), and run it.
+
+## Winget
+
+The first `BasRaven.MediaSorterr` version must be submitted manually; see
+[`packaging/winget/README.md`](../packaging/winget/README.md). After that,
+`.github/workflows/winget.yml` publishes each release automatically when the
+`WINGET_TOKEN` secret is configured. Winget verifies hashes but does not bypass
+SmartScreen or Mark-of-the-Web.
 
 ## Manual checks before merging a release PR
 

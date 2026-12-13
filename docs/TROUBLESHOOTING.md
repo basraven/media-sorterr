@@ -140,12 +140,13 @@ The binary is intact; this is a reputation warning, not a virus detection.
 1. Verify the download against `SHA256SUMS` from the same release.
 2. Choose **More info → Run anyway**.
 
-Only Authenticode signing removes the warning. An **EV** certificate is trusted
-immediately; an **OV** certificate earns reputation over time. Releases can be
-signed by setting the repository secrets `WINDOWS_CERTIFICATE` (base64-encoded
-PFX) and `WINDOWS_CERTIFICATE_PASSWORD`; `release-artifacts.yml` then signs and
-verifies the executable before packaging. Without those secrets the build remains
-unsigned.
+Only Authenticode signing removes the "Unknown Publisher" text; SmartScreen
+reputation still builds over time. Microsoft removed the EV instant-trust bypass
+in August 2024, so OV and EV behave the same for warnings.
+
+This project uses [SignPath Foundation](SIGNING.md) for free OSS signing when
+configured; the fallback is the `WINDOWS_CERTIFICATE` +
+`WINDOWS_CERTIFICATE_PASSWORD` PFX secrets. Without either, builds stay unsigned.
 
 ## Windows-specific issues
 

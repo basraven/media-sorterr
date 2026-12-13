@@ -1,0 +1,65 @@
+# Windows code signing
+
+Windows binaries are unsigned by default, so SmartScreen shows
+"unrecognized app" until the binary earns reputation. Signing replaces
+"Unknown Publisher" with a verified publisher; it does not grant an instant
+reputation bypass.
+
+> Microsoft removed the EV-specific SmartScreen bypass in August 2024. EV and OV
+> certificates now build reputation the same way. Do not buy an EV certificate
+> expecting day-one silence.
+
+## SignPath Foundation (free for OSS)
+
+[SignPath Foundation](https://signpath.io/solutions/open-source-community) signs
+qualifying open-source projects at no cost:
+
+- OSI-approved license (this project is GPL-3.0-only);
+- public repository and GitHub Actions releases;
+- no malware/PUP;
+- approval-based onboarding.
+
+SignPath provides OV-level signing with the key held in their HSM. The private key
+never touches a GitHub runner.
+
+### Onboarding
+
+1. Apply at https://signpath.io/solutions/open-source-community and wait for
+   approval.
+2. Install the [SignPath GitHub App](https://github.com/apps/signpath) on
+   `basraven/media-sorterr`.
+3. In SignPath, create/open the project and signing policy. Create an artifact
+   configuration whose root is a **PE file** (`media-sorterr.exe`). The workflow
+   uploads the raw executable with `archive: false`, so no ZIP root is needed.
+4. Add the repository secret `SIGNPATH_API_TOKEN`.
+5. Add repository variables:
+   - `SIGNPATH_ORGANIZATION_ID`
+   - `SIGNPATH_PROJECT_SLUG`
+   - `SIGNPATH_SIGNING_POLICY_SLUG`
+   - `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG`
+
+`release-artifacts.yml` checks these values. When present, it uploads the Windows
+exe, submits a SignPath signing request, downloads the signed exe, and packages
+that. When absent it falls back to the optional PFX certificate, then to an
+unsigned binary.
+
+All jobs in the signing workflow run on GitHub-hosted runners, which the
+SignPath OSS policy requires.
+
+## Fallback: PFX certificate
+
+If you already own an Authenticode certificate that can be exported as PFX, set:
+
+- `WINDOWS_CERTIFICATE` — base64-encoded PFX
+- `WINDOWS_CERTIFICATE_PASSWORD`
+
+The workflow signs with SHA-256 and a DigiCert timestamp before zipping. Cloud
+HSM signing (SignPath, Azure Artifact Signing, DigiCert KeyLocker) is preferred
+over exporting a private key into CI.
+
+## Expectations
+
+- A valid signature removes "Unknown Publisher".
+- SmartScreen reputation is per certificate/binary and grows with clean downloads.
+- New releases can still warn until reputation is established.
+- Winget validates hashes but does not bypass SmartScreen or Mark-of-the-Web.

@@ -12,6 +12,8 @@ on:
 
 permissions:
   contents: write
+  # SignPath needs to read the workflow artifact it signs.
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -67,8 +69,69 @@ jobs:
           else
             cargo build --locked --release --target ${{ matrix.target }}
           fi
-      - name: Sign Windows binary (optional)
+      - name: Check SignPath configuration
         if: matrix.target == 'x86_64-pc-windows-msvc'
+        id: signpath
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          SIGNPATH_ARTIFACT_CONFIGURATION_SLUG: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+        run: |
+          if [ -n "$SIGNPATH_API_TOKEN" ] && [ -n "$SIGNPATH_ORGANIZATION_ID" ] \
+            && [ -n "$SIGNPATH_PROJECT_SLUG" ] && [ -n "$SIGNPATH_SIGNING_POLICY_SLUG" ] \
+            && [ -n "$SIGNPATH_ARTIFACT_CONFIGURATION_SLUG" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "SignPath signing enabled."
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "SignPath is not configured; falling back to the optional PFX certificate."
+          fi
+
+      - name: Stage unsigned Windows binary
+        if: matrix.target == 'x86_64-pc-windows-msvc' && steps.signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force unsigned | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/media-sorterr.exe" "unsigned/media-sorterr.exe"
+
+      - name: Upload unsigned Windows binary for SignPath
+        id: upload-unsigned
+        if: matrix.target == 'x86_64-pc-windows-msvc' && steps.signpath.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: unsigned/media-sorterr.exe
+          archive: false
+          if-no-files-found: error
+
+      - name: Sign Windows binary with SignPath
+        if: matrix.target == 'x86_64-pc-windows-msvc' && steps.signpath.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+          skip-decompress: true
+
+      - name: Use the SignPath-signed binary
+        if: matrix.target == 'x86_64-pc-windows-msvc' && steps.signpath.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem signed -Recurse -Filter media-sorterr.exe | Select-Object -First 1
+          if (-not $signed) { throw "SignPath did not return media-sorterr.exe" }
+          Copy-Item $signed.FullName "target/${{ matrix.target }}/release/media-sorterr.exe" -Force
+          Write-Host "Using SignPath-signed binary: $($signed.FullName)"
+
+      - name: Sign Windows binary with optional PFX
+        if: matrix.target == 'x86_64-pc-windows-msvc' && steps.signpath.outputs.enabled != 'true'
         shell: pwsh
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
