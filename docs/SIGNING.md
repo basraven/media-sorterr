@@ -20,7 +20,8 @@ qualifying open-source projects at no cost:
 - approval-based onboarding.
 
 SignPath provides OV-level signing with the key held in their HSM. The private key
-never touches a GitHub runner.
+never touches a GitHub runner. The project's public policy is
+[`CODE_SIGNING_POLICY.md`](../CODE_SIGNING_POLICY.md).
 
 ### Onboarding
 
