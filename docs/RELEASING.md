@@ -147,7 +147,7 @@ example `v0.2.0`), and run it.
 
 ## Winget
 
-The first `BasRaven.MediaSorterr` version must be submitted manually; see
+The first `mediasorterr.MediaSorterr` version must be submitted manually; see
 [`packaging/winget/README.md`](../packaging/winget/README.md). After that,
 `.github/workflows/winget.yml` publishes each release automatically when the
 `WINGET_TOKEN` secret is configured. Winget verifies hashes but does not bypass

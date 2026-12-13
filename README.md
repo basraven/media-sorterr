@@ -32,8 +32,17 @@ folder that can be rolled back.
 - **Place-aware labels** from reverse geocoding plus time, GPS, camera, and
   visual evidence: `Meal out - Balto's`, `Walk - Mariamunsterpad`,
   `At home - Hilversum` — not generic “weekend evening” filler.
-- **Event clustering** with configurable gaps, spatial splits, and confidence
-  scoring. Missing timestamps/GPS/device can be borrowed from neighbours.
+- **Event clustering** with configurable gaps, spatial splits, visual scene
+  changes, semantic embeddings, and confidence scoring. Missing timestamps/GPS/device
+  can be borrowed from neighbours; optional FFmpeg keyframes let videos contribute
+  content too.
+- **Learn from your archive** by matching new groups to scenes already filed under
+  named folders, so manual event names become reusable examples.
+- **Optional local CLIP/ONNX semantic labels** (`--features onnx`, adds about
+  85 MB) for zero-shot labels like `Birthday party`, `Playground`, or `Roof work`.
+  The CLIP encoder is embedded in the binary; no model download is needed. GPU
+  workers remain supported through the remote inference endpoint. See
+  [`docs/SEMANTIC.md`](docs/SEMANTIC.md).
 - **Duplicate detection** against the current batch and the existing archive
   (SHA-256, optional perceptual dHash), with keeper policies.
 - **Archive dedup** that moves extras to quarantine instead of deleting them.
@@ -50,6 +59,29 @@ folder that can be rolled back.
   image.
 
 ## Install
+
+### One-line install
+
+Windows (once the winget package review completes):
+
+```powershell
+winget install mediasorterr.MediaSorterr
+```
+
+Windows (PowerShell fallback):
+
+```powershell
+irm https://raw.githubusercontent.com/basraven/media-sorterr/main/install.ps1 | iex
+```
+
+Linux and macOS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/install.sh | bash
+```
+
+Both scripts verify `SHA256SUMS` before installing. Options, pinning, and
+uninstall instructions are in [docs/INSTALL.md](docs/INSTALL.md).
 
 ### Prebuilt binaries
 

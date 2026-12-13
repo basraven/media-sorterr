@@ -5,7 +5,7 @@
 ### Winget (recommended once published)
 
 ```powershell
-winget install BasRaven.MediaSorterr
+winget install mediasorterr.MediaSorterr
 ```
 
 The first package submission is in review. Until it is available, use the

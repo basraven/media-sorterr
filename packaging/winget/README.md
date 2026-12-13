@@ -1,6 +1,6 @@
 # Winget packaging
 
-Package identifier: **`BasRaven.MediaSorterr`**
+Package identifier: **`mediasorterr.MediaSorterr`**
 
 The release workflow publishes portable Windows ZIPs, so the winget package uses:
 
@@ -23,8 +23,8 @@ wingetcreate new https://github.com/basraven/media-sorterr/releases/download/v0.
 ```
 
 Reference manifests are in
-`manifests/b/BasRaven/MediaSorterr/0.1.3/` if you prefer to open the PR manually.
-The identifier and publisher must stay `BasRaven.MediaSorterr` / `BasRaven`.
+`manifests/m/mediasorterr/MediaSorterr/0.1.3/` if you prefer to open the PR manually.
+The identifier and publisher must stay `mediasorterr.MediaSorterr` / `MediaSorterr`.
 
 ## Automated updates
 

@@ -41,7 +41,7 @@ jobs:
         if: steps.gate.outputs.enabled == 'true'
         uses: vedantmgoyal9/winget-releaser@main
         with:
-          identifier: BasRaven.MediaSorterr
+          identifier: mediasorterr.MediaSorterr
           installers-regex: '\.zip$'
           max-versions-to-keep: 5
           token: ${{ secrets.WINGET_TOKEN }}
