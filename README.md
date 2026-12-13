@@ -1,8 +1,8 @@
 # media-sorterr
 
 Self-hosted media organizer with a strict **Analyze → Review → Approve → Execute**
-workflow and an embedded web console. One Rust binary, no database, no mandatory
-external services.
+workflow and an embedded web console. One self-contained Rust binary: extract and
+run, with no installer, database, or mandatory external services.
 
 [![ci](https://github.com/basraven/media-sorterr/actions/workflows/ci.yml/badge.svg)](https://github.com/basraven/media-sorterr/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/basraven/media-sorterr?include_prereleases)](https://github.com/basraven/media-sorterr/releases)
@@ -29,38 +29,78 @@ folder that can be rolled back.
 ## Features
 
 - **Read-only analysis** with a hard approval gate and hash-verified execution.
-- **Place-aware labels** from reverse geocoding plus time, GPS, camera, and
-  visual evidence: `Meal out - Balto's`, `Walk - Mariamunsterpad`,
-  `At home - Hilversum` — not generic “weekend evening” filler.
-- **Event clustering** with configurable gaps, spatial splits, visual scene
-  changes, semantic embeddings, and confidence scoring. Missing timestamps/GPS/device
-  can be borrowed from neighbours; optional FFmpeg keyframes let videos contribute
-  content too.
-- **Learn from your archive** by matching new groups to scenes already filed under
-  named folders, so manual event names become reusable examples.
-- **Optional local CLIP/ONNX semantic labels** (`--features onnx`, adds about
-  85 MB) for zero-shot labels like `Birthday party`, `Playground`, or `Roof work`.
-  The CLIP encoder is embedded in the binary; no model download is needed. GPU
-  workers remain supported through the remote inference endpoint. See
+- **Place-aware labels** from reverse geocoding, time, GPS, camera, and visual
+  evidence: `Meal out - Balto's` instead of generic “weekend evening” filler.
+- **Event clustering** with configurable gaps, spatial splits, scene changes,
+  embeddings, and confidence scoring. Missing time, GPS, or device metadata is
+  borrowed from neighbours; optional FFmpeg keyframes let videos contribute.
+- **Archive learning**: new groups match scenes already filed under named folders,
+  so manual event names become reusable examples.
+- **Optional local CLIP/ONNX labels** (`--features onnx`, ~85 MB) for zero-shot
+  tags like `Birthday party` or `Roof work`; the model is embedded, no download.
+  Remote GPU inference works without the feature. See
   [`docs/SEMANTIC.md`](docs/SEMANTIC.md).
-- **Duplicate detection** against the current batch and the existing archive
-  (SHA-256, optional perceptual dHash), with keeper policies.
-- **Archive dedup** that moves extras to quarantine instead of deleting them.
-- **Reversible transfers** with `EXDEV` copy → verify → delete fallback and
-  per-item run records.
-- **Embedded admin console** with contact-sheet previews, bulk approve/deny,
-  command palette, mobile layout, live jobs, and **cancellable runs**.
-- **Editable settings** in the browser, saved to `<archive>/.media-sorterr/settings.toml`
-  and applied to new jobs without a restart.
-- **Optional** Authentik forward-auth, ntfy notifications, Nominatim geocoding,
-  and remote inference. All are off or local by default.
-- **Automated releases**: conventional commits open a version-bump PR; merging it
-  tags a release and builds Linux, macOS, and Windows binaries plus a container
-  image.
+- **Dedup** across the batch and archive (SHA-256, optional dHash) with keeper
+  policies; extras move to quarantine instead of being deleted.
+- **Reversible transfers** with `EXDEV` copy → verify → delete fallback,
+  per-item run records, and rollback.
+- **Embedded console** with contact sheets, bulk approve/deny, command palette,
+  mobile layout, and cancellable live jobs.
+- **Live settings** saved to `<archive>/.media-sorterr/settings.toml` and applied
+  to new jobs without a restart.
+- **Optional** Authentik, ntfy, Nominatim, and remote inference; off or local by
+  default.
 
 ## Install
 
+The release archive is all you need: the web console, UI assets, and fonts are
+embedded. Unpack it, run it, and there is no config file to write first.
+
+### Standalone binary (Linux, macOS, Windows)
+
+Download the archive for your platform from
+[Releases](https://github.com/basraven/media-sorterr/releases/latest):
+
+| Platform | Target |
+| --- | --- |
+| Linux x86_64 (static musl) | `x86_64-unknown-linux-musl` |
+| Linux arm64 (static musl) | `aarch64-unknown-linux-musl` |
+| macOS Apple Silicon | `aarch64-apple-darwin` |
+| macOS Intel | `x86_64-apple-darwin` |
+| Windows x64 | `x86_64-pc-windows-msvc` |
+
+```bash
+tar -xzf media-sorterr-<version>-x86_64-unknown-linux-musl.tar.gz
+chmod +x media-sorterr
+./media-sorterr --help
+```
+
+On Windows, extract the `.zip` and run `media-sorterr.exe`. No installer or
+state directory is needed: without settings the binary uses `./landing` and
+`./archive` in the current directory. Point it elsewhere with environment
+variables:
+
+```bash
+MEDIA_SORTER_PATHS__LANDING_ZONE=/srv/incoming \
+MEDIA_SORTER_PATHS__ARCHIVE_ROOT=/srv/archive \
+./media-sorterr serve      # http://127.0.0.1:8787
+```
+
+In PowerShell, set the same values with `$env:MEDIA_SORTER_PATHS__LANDING_ZONE`
+and so on, then run `.\media-sorterr.exe serve`. The landing folder is created on
+first run; settings and run records live under `<archive>/.media-sorterr/`.
+Verify downloads against the `SHA256SUMS` file in each release. If Gatekeeper
+blocks the first run on macOS, clear the quarantine flag:
+`xattr -d com.apple.quarantine ./media-sorterr`.
+
+> **Windows:** release binaries are unsigned by default, so SmartScreen may show
+> “unrecognized app”. Choose **More info → Run anyway** after verifying the
+> checksum. Maintainers can enable optional Authenticode signing with the
+> `WINDOWS_CERTIFICATE` and `WINDOWS_CERTIFICATE_PASSWORD` secrets.
+
 ### One-line install
+
+Prefer a managed install that adds `media-sorterr` to your `PATH`?
 
 Windows (once the winget package review completes):
 
@@ -104,33 +144,6 @@ the platform's normal removal (`winget uninstall mediasorterr.MediaSorterr`, or
 delete the extracted files). Your config file, archive, and run history are never
 deleted.
 
-### Prebuilt binaries
-
-Download the archive for your platform from
-[Releases](https://github.com/basraven/media-sorterr/releases/latest):
-
-| Platform | Target |
-| --- | --- |
-| Linux x86_64 (static musl) | `x86_64-unknown-linux-musl` |
-| Linux arm64 (static musl) | `aarch64-unknown-linux-musl` |
-| macOS Apple Silicon | `aarch64-apple-darwin` |
-| macOS Intel | `x86_64-apple-darwin` |
-| Windows x64 | `x86_64-pc-windows-msvc` |
-
-```bash
-# Linux example
-tar -xzf media-sorterr-<version>-x86_64-unknown-linux-musl.tar.gz
-chmod +x media-sorterr
-./media-sorterr --help
-```
-
-Each release includes `SHA256SUMS`.
-
-> **Windows:** release binaries are unsigned by default, so SmartScreen may show
-> “unrecognized app”. Verify the download against `SHA256SUMS` and choose
-> **More info → Run anyway**. Maintainers can enable optional Authenticode signing
-> with the `WINDOWS_CERTIFICATE` and `WINDOWS_CERTIFICATE_PASSWORD` secrets.
-
 ### Container
 
 Container images are published to GHCR for `linux/amd64` and `linux/arm64` on
@@ -170,7 +183,7 @@ Without a config file the app uses `./landing` and `./archive` in the current
 directory. Plans and caches go to a disposable per-archive folder under the OS
 temp directory; run records and UI settings are written to
 `<archive>/.media-sorterr/`. Pick real folders in **Settings** once the console
-is open, or start from the sample config:
+is open, or start from the sample config in a source checkout:
 
 ```bash
 cp config/example.toml media-sorterr.toml
@@ -186,28 +199,27 @@ media-sorterr --config media-sorterr.toml serve
 3. **Approve plan**, then **Execute approved** (copy by default).
 4. Inspect the run record. Anything can be rolled back.
 
-The bundled fixtures let you try the full loop without touching real photos:
+In a source checkout, bundled fixtures let you try the full loop without
+touching real photos:
 
 ```bash
 media-sorterr --config config/test-content.toml serve
 ```
 
-`./test-content` and `.local/` are gitignored. Analysis is read-only; execution
-copies into `.local/archive`.
+Analysis is read-only; execution copies into `.local/archive`.
 
 ## Web console
 
 ![Review queue](docs/assets/review.png)
 
-- Overview, review queue, jobs, history, and settings.
-- Contact-sheet previews reuse the preview API; no thumbnail pipeline to run.
-- Per-cluster and per-item decisions, bulk approve/deny, and filters for
-  low-confidence, duplicates, and inferred values.
-- Live job progress with **Cancel run** and an event log.
-- Settings editor covering folders, import rules, grouping, transfers, dedupe,
-  archive cleanup, inference, geocoding, sidecar metadata, and notifications.
-- Keyboard: `/` focus search, `Ctrl/Cmd+K` command palette, `Ctrl/Cmd+B` sidebar,
-  `g` then `o/r/j/h/s` for sections, `Esc` closes overlays.
+- Overview, review queue, jobs, history, and settings; contact-sheet previews
+  reuse the preview API, so there is no thumbnail pipeline to run.
+- Per-cluster and per-item decisions, bulk approve/deny, filters for low
+  confidence, duplicates, and inferred values, plus cancellable live jobs.
+- Settings editor for folders, import rules, grouping, transfers, dedupe, archive
+  cleanup, inference, geocoding, sidecar metadata, and notifications.
+- Keyboard: `/` search, `Ctrl/Cmd+K` palette, `Ctrl/Cmd+B` sidebar,
+  `g` then `o/r/j/h/s`, `Esc` closes overlays.
 
 ## Safety model
 
@@ -282,7 +294,8 @@ Run `media-sorterr <command> --help` for details.
 
 | Guide | Contents |
 | --- | --- |
-| [Getting started](docs/GETTING_STARTED.md) | Install, first run, first batch, auth, Docker |
+| [Installation](docs/INSTALL.md) | Standalone binary, installers, pinning, uninstall |
+| [Getting started](docs/GETTING_STARTED.md) | First run, first batch, auth, Docker |
 | [Configuration](docs/CONFIGURATION.md) | Every setting in plain English |
 | [Architecture](docs/ARCHITECTURE.md) | State layout, pipeline, invariants, API |
 | [Security](docs/SECURITY.md) | Threat model, auth, deployment hardening |
@@ -300,41 +313,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-End-to-end UI/visual checks use Playwright against a running server:
-
-```bash
-cd tests/visual
-npm ci
-MEDIA_SORTER_URL=http://127.0.0.1:8888 \
-CHROMIUM_EXECUTABLE=/usr/bin/chromium \
-npm test
-```
-
-Screenshots land in `.local/visual/`.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, fixtures, and the Playwright
+visual checks.
 
 ## Releases
 
-Releases are fully automated:
-
-- `feat`, `fix`, `perf`, `refactor`, and breaking-change merges make
-  **release-plz** open a version-bump + changelog PR. Docs, CI, chore, and
-  dependency-only merges ride along with the next real release.
-- CI on that PR is required; a successful run auto-merges it.
-- Merging creates a `vX.Y.Z` tag and GitHub release.
-- GitHub Actions builds Linux (static musl, x86_64 + arm64), macOS (Intel +
-  Apple Silicon), and Windows x64 archives, attaches SHA-256 checksums, and
-  publishes a multi-arch container image.
-
-Maintainers never edit versions by hand. See
-[docs/RELEASING.md](docs/RELEASING.md) for the one-time token setup and manual
-fallback.
-
-## Platform support
-
-- **Linux**: x86_64 and aarch64, static musl builds; Docker image.
-- **macOS**: Intel and Apple Silicon.
-- **Windows**: x86_64.
-- Analysis and execution use only Rust crates; FFmpeg/ONNX are optional features.
+Automated through release-plz: a `feat`/`fix`/`perf`/`refactor` or breaking
+commit opens a version-bump + changelog PR; merging it tags `vX.Y.Z`, publishes
+Linux (static musl, x86_64 + arm64), macOS (Intel + Apple Silicon), and Windows
+x64 archives with `SHA256SUMS`, and pushes a multi-arch image. Docs, CI, chore,
+and dependency merges ride along with the next release. Maintainers never edit
+versions by hand; see [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Security
 
