@@ -60,6 +60,28 @@ unsigned binary.
 All jobs in the signing workflow run on GitHub-hosted runners, which the
 SignPath OSS policy requires.
 
+## If SignPath declines the project as too new
+
+SignPath Foundation requires an established, released project with verifiable
+reputation; a brand-new repository is often declined. There is no other free
+Authenticode program for individuals. Options:
+
+1. **Reapply later** after several releases, downloads, stars, and a stable
+   history. Keep the code-signing policy and privacy policy current, and add
+   Windows version metadata. This remains the free path.
+2. **Certum Open Source Code Signing** — roughly €25/year (card) or €49/year
+   (cloud). It is OV-level, removes "Unknown Publisher", and builds SmartScreen
+   reputation. Confirm unattended CI signing support before buying.
+3. **Azure Artifact Signing** — $9.99/month, CI-friendly, but individual identity
+   validation is currently limited to the US/Canada; EU individuals need an
+   organization.
+4. **Microsoft Store / MSIX** — the Store signs packages, and Store installs avoid
+   SmartScreen prompts, but requires MSIX packaging and a Store account.
+5. **Unsigned** — keep checksums and instructions; winget still works but
+   SmartScreen warns until reputation grows.
+
+Sigstore, self-signed certificates, and GPG signatures do not affect SmartScreen.
+
 ## Fallback: PFX certificate
 
 If you already own an Authenticode certificate that can be exported as PFX, set:

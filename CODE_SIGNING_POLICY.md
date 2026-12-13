@@ -18,16 +18,27 @@ signed executable. No developer machine or locally built binary is signed.
 
 ## Signing service
 
-Signing is provided by [SignPath.io](https://signpath.io) through the
-[SignPath Foundation](https://signpath.io/solutions/open-source-community)
-program for open-source projects. Private keys are held in SignPath's HSM and are
-never exposed to GitHub Actions or contributors.
+**Free code signing provided by [SignPath.io](https://signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).**
 
-## Approval
+Private keys are held in SignPath's HSM and are never exposed to GitHub Actions or
+contributors.
 
-The maintainer (`@basraven`) is the only person authorized to approve signing
-requests. SignPath project and signing-policy configuration is restricted to the
-maintainer account.
+## Team roles
+
+This is a single-maintainer project:
+
+- **Authors / committers / reviewers:** [@basraven](https://github.com/basraven)
+- **Approvers:** [@basraven](https://github.com/basraven)
+
+Every release signing request is approved manually by the approver. SignPath
+project and signing-policy configuration is restricted to the maintainer account.
+
+## Privacy
+
+See [PRIVACY.md](PRIVACY.md). The program does not transfer information to other
+networked systems unless the operator configures geocoding, ntfy notifications, or
+remote inference.
 
 ## Reproducibility and origin
 
@@ -36,6 +47,8 @@ maintainer account.
   tag.
 - All jobs run on GitHub-hosted runners.
 - Artifacts are built with `cargo build --locked`.
+- Windows version metadata (product name, product version, file description) is
+  enforced in the SignPath artifact configuration before approval.
 
 ## Reporting
 
