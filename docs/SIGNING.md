@@ -32,6 +32,19 @@ never touches a GitHub runner. The project's public policy is
 3. In SignPath, create/open the project and signing policy. Create an artifact
    configuration whose root is a **PE file** (`media-sorterr.exe`). The workflow
    uploads the raw executable with `archive: false`, so no ZIP root is needed.
+   A ready-to-paste configuration is in
+   [`packaging/signpath/artifact-configuration.xml`](../packaging/signpath/artifact-configuration.xml):
+
+   ```xml
+   <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+     <pe-file>
+       <authenticode-sign/>
+     </pe-file>
+   </artifact-configuration>
+   ```
+
+   Suggested names: project `media-sorterr`, signing policy `release-signing`,
+   artifact configuration `windows-exe`.
 4. Add the repository secret `SIGNPATH_API_TOKEN`.
 5. Add repository variables:
    - `SIGNPATH_ORGANIZATION_ID`

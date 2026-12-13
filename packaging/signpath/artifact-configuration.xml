@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration for a raw Windows PE upload.
+     The release workflow uploads media-sorterr.exe with archive: false,
+     so the root element is a single pe-file. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <pe-file>
+    <authenticode-sign/>
+  </pe-file>
+</artifact-configuration>
