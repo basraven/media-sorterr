@@ -60,6 +60,11 @@ removed the EV SmartScreen bypass in 2024. Winget updates run through
 `winget.yml` and require `WINGET_TOKEN` after the first manual
 `BasRaven.MediaSorterr` submission.
 
+Signing is optional by design: without SignPath/PFX the release build must still
+succeed and ship unsigned. SignPath declined the first application because the
+project is new; the documented plan is to reapply after more release history
+("recertify later"). Do not make signing a build requirement.
+
 History rewrites and force-pushed tags are forbidden except on an explicit
 privacy/security request from the user. When doing one: preserve uncommitted work,
 remove the sensitive paths from every branch and tag, force-push `main` and the

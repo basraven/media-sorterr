@@ -60,6 +60,17 @@ unsigned binary.
 All jobs in the signing workflow run on GitHub-hosted runners, which the
 SignPath OSS policy requires.
 
+## Current status and reapplication
+
+The project is currently **unsigned**. SignPath Foundation declined the first
+application because the repository is new. The plan is to **reapply later
+("recertify later")** once there is a longer release history, downloads, and
+community use.
+
+Unsigned is a supported state: if SignPath and the PFX secrets are absent, the
+release workflow skips signing and still builds/publishes all artifacts. Missing
+signing never fails the build; users only see the Windows SmartScreen warning.
+
 ## If SignPath declines the project as too new
 
 SignPath Foundation requires an established, released project with verifiable

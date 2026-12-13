@@ -7,6 +7,8 @@ machine; the flow is identical on macOS and Windows.
 
 Pick one:
 
+- **One-line installer** — Windows: `irm .../install.ps1 | iex`; Linux/macOS:
+  `curl -fsSL .../install.sh | bash`. See [INSTALL.md](INSTALL.md).
 - **Release archive** — download the archive for your platform from
   [Releases](https://github.com/basraven/media-sorterr/releases), extract it, and
   put `media-sorterr` somewhere on your `PATH`.

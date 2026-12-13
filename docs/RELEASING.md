@@ -95,7 +95,9 @@ in `release-plz.toml` (`release_commits`); update both together.
    Fallback: `WINDOWS_CERTIFICATE` (base64 PFX) and
    `WINDOWS_CERTIFICATE_PASSWORD`.  
    SmartScreen reputation builds for OV and EV alike; Microsoft removed the EV
-   bypass in August 2024. Unsigned builds keep warning.
+   bypass in August 2024. Unsigned builds keep warning. Signing is optional in the
+   workflow: missing secrets never fail the build. The project plans to reapply to
+   SignPath after more release history ("recertify later").
 
 4. **Enable private vulnerability reporting**  
    Settings → Security → Advisories.
