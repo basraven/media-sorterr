@@ -9,6 +9,12 @@ Release notes are maintained automatically by
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/basraven/media-sorterr/compare/v0.1.3...v0.1.4) - 2026-12-13
+
+### Added
+
+- add semantic ONNX analysis and archive-label learning
+
 ## [0.1.3](https://github.com/basraven/media-sorterr/compare/v0.1.2...v0.1.3) - 2026-12-12
 
 ### Other
