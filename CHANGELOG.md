@@ -9,6 +9,12 @@ Release notes are maintained automatically by
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/basraven/media-sorterr/compare/v0.1.5...v0.2.0) - 2026-12-13
+
+### Added
+
+- [**breaking**] make storage stateless with archive-owned run records
+
 ## [0.1.5](https://github.com/basraven/media-sorterr/compare/v0.1.4...v0.1.5) - 2026-12-13
 
 ### Other
