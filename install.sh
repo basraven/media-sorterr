@@ -74,6 +74,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
 fi
 
 printf '\nInstalled %s %s to %s\n' "$BIN" "$version" "${dest}/${BIN}"
+printf 'To uninstall: curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.sh | bash\n'
 if ! printf ':%s:' "$PATH" | grep -q ":${dest}:"; then
   printf 'Add it to your PATH:\n\n  export PATH="%s:$PATH"\n\n' "$dest"
 fi

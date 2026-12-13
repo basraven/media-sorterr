@@ -60,6 +60,7 @@ try {
   }
 
   Write-Host "`nInstalled $Bin $Version to $InstallDir\$Bin.exe"
+  Write-Host "To uninstall: irm https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.ps1 | iex"
   & (Join-Path $InstallDir "$Bin.exe") --version
 } finally {
   Remove-Item -Recurse -Force $Temp -ErrorAction SilentlyContinue

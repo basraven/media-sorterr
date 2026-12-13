@@ -11,6 +11,12 @@ winget install mediasorterr.MediaSorterr
 The first package submission is in review. Until it is available, use the
 PowerShell installer or the ZIP.
 
+Uninstall:
+
+```powershell
+winget uninstall mediasorterr.MediaSorterr
+```
+
 ### PowerShell one-liner
 
 ```powershell
@@ -38,10 +44,30 @@ Set-ExecutionPolicy -Scope Process Bypass -Force
 > Windows binaries are currently **unsigned**, so SmartScreen may warn. Verify the
 > checksum and choose **More info → Run anyway**. See [SIGNING.md](SIGNING.md).
 
+Uninstall:
+
+```powershell
+irm https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.ps1 | iex
+```
+
+It stops a running instance, removes `media-sorterr.exe`, deletes the install
+directory if it is empty, and removes the directory from your user `PATH`. If you
+installed elsewhere, point it at the same destination:
+
+```powershell
+$env:MEDIA_SORTER_INSTALL_DIR = "C:\Tools\media-sorterr"
+irm https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.ps1 | iex
+```
+
+Your config file and state directory are left untouched.
+
 ### Manual ZIP
 
 Download `media-sorterr-<version>-x86_64-pc-windows-msvc.zip`, verify it against
 `SHA256SUMS`, extract it anywhere, and run `media-sorterr.exe`.
+
+To uninstall, delete the extracted `media-sorterr.exe` (and the folder if you
+created one). If you added it to `PATH` yourself, remove that entry.
 
 ## Linux and macOS
 
@@ -75,6 +101,24 @@ PREFIX="$HOME/.local" bash install.sh
 Uninstall:
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.sh | bash
+```
+
+It removes `<prefix>/bin/media-sorterr` and deletes the `bin` directory if it is
+empty. Use the same `PREFIX` as during install:
+
+```bash
+# System-wide install
+curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.sh \
+  | PREFIX=/usr/local sudo -E bash
+```
+
+If you added `~/.local/bin` to your `PATH` yourself, remove that entry from your
+shell profile. Your config file and state directory are left untouched.
+
+The equivalent manual removal is:
+
+```bash
 rm -f "$HOME/.local/bin/media-sorterr"
 ```
 
@@ -89,6 +133,12 @@ docker run --rm -p 8888:8787 \
   -e MEDIA_SORTER_CONFIG=/config/docker.toml \
   ghcr.io/basraven/media-sorterr:latest
 ```
+
+Stop and remove the container when done (`docker rm <container>`; use `--rm` as
+above to have Docker remove it automatically). To remove the image and state:
+`docker rmi ghcr.io/basraven/media-sorterr:latest` and
+`docker volume rm media-sorterr-state`. Mounted config and media directories are
+never deleted by Docker.
 
 ## Verifying downloads
 

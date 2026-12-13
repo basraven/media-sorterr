@@ -83,6 +83,27 @@ curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/install
 Both scripts verify `SHA256SUMS` before installing. Options, pinning, and
 uninstall instructions are in [docs/INSTALL.md](docs/INSTALL.md).
 
+### Uninstall
+
+Windows (PowerShell fallback install):
+
+```powershell
+irm https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.ps1 | iex
+```
+
+Linux and macOS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.sh | bash
+```
+
+The uninstallers remove the binary and, on Windows, the user `PATH` entry added
+by the installer. If you installed with a custom destination, set the same
+`MEDIA_SORTER_INSTALL_DIR` / `PREFIX` you used. Winget and manual ZIP installs use
+the platform's normal removal (`winget uninstall mediasorterr.MediaSorterr`, or
+delete the extracted files). Your config file and state directory are never
+deleted.
+
 ### Prebuilt binaries
 
 Download the archive for your platform from
