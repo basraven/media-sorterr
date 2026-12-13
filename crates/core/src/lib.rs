@@ -5,6 +5,7 @@
 //! state, verified transfers, and rollback ledgers.
 
 pub mod archive;
+pub mod archive_learning;
 pub mod cancel;
 pub mod cluster;
 pub mod config;
@@ -15,6 +16,7 @@ pub mod pathfmt;
 pub mod planner;
 pub mod scanner;
 pub mod settling;
+pub mod signature;
 pub mod store;
 pub mod traits;
 pub mod types;

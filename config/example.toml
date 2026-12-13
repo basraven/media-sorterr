@@ -42,7 +42,21 @@ include_extensions = [
 exclude_extensions = []
 
 [clustering]
+# Absolute session cap. Files taken further apart always start a new event.
 gap_hours = 6.0
+# A shorter pause starts a new event unless the scene is almost unchanged.
+event_gap_minutes = 30.0
+# Use compact image scene signatures to split events inside a time window.
+visual_grouping = true
+# Scene-distance threshold (0-1). Lower values split more often.
+visual_split_threshold = 0.05
+# Rapid bursts stay together even if the subject changes.
+visual_min_gap_seconds = 300
+# Allow a longer gap when the scene is nearly unchanged. 0 disables bridging.
+visual_bridge_threshold = 0.025
+# Cosine distance thresholds when a semantic ONNX/remote embedding is available.
+semantic_split_threshold = 0.25
+semantic_bridge_threshold = 0.10
 # If both points are known and the jump exceeds this, split even within the time gap.
 spatial_split_km = 100.0
 # Fill missing timestamp/GPS/device from the nearest cluster neighbor.
@@ -107,16 +121,55 @@ max_perceptual_compare = 10_000_000
 quarantine_dir = ".media-sorterr/quarantine"
 ignore_hidden = true
 
+[archive_learning]
+# Learn event names from the folder names you already use in the archive.
+enabled = true
+# How many representative photos to sample per archive folder.
+max_samples_per_folder = 3
+# Bound the first-run cost. Remaining folders are sampled on later runs.
+max_index_per_run = 300
+# Scene similarity (0-1) required when only scene signatures are available.
+min_similarity = 0.92
+# Cosine similarity required for semantic embeddings (ONNX/remote backend).
+min_embedding_similarity = 0.70
+# Allow coarse scene-signature matching when no semantic embeddings exist.
+allow_scene_signature_fallback = false
+# Minimum matching photos and share of the new group.
+min_votes = 2
+min_coverage = 0.5
+# Allow archive labels to replace an OpenStreetMap category label.
+override_geocoded = false
+
 [inference]
-# local | remote
+# local (heuristics) | onnx (embedded CLIP, CPU) | remote
 backend = "local"
-# auto | cpu | gpu. Local heuristic is CPU; gpu falls back with a warning until
-# the optional ONNX backend is compiled in. Remote workers may be GPU.
+# auto | cpu | gpu. Local backends run on CPU; GPU is for remote workers.
 device = "auto"
 visual_analysis = true
+# Frames sampled from each video with ffmpeg. 0 = metadata only (default,
+# self-contained). Install ffmpeg and set 1+ to include video frames.
+video_frames = 0
 # Only decode images up to this many pixels (defends against decompression bombs).
 max_image_pixels = 80_000_000
+# Empty uses the embedded CLIP ViT-B/32 model. Set a path for a custom model.
 onnx_model_path = ""
+# Optional ImageNet-style labels file (one label per line). Output length must match.
+onnx_labels_path = ""
+# Optional zero-shot prompt embeddings. Empty uses the bundled CLIP ViT-B/32
+# prompts for 512-dimensional models; "off" disables prompt labels.
+semantic_prompts_path = ""
+# Preprocessing for CLIP ViT-B/32. ImageNet-style classifiers often use 0.5/0.5.
+onnx_mean = [0.48145466, 0.4578275, 0.40821073]
+onnx_std = [0.26862954, 0.26130258, 0.27577711]
+# Shortest-edge resize before center crop.
+onnx_resize_shortest = 224
+onnx_top_k = 5
+# Fallback output size for models with a dynamic output shape (CLIP = 512).
+onnx_output_size = 512
+# Minimum cosine similarity for a zero-shot prompt label (CLIP ViT-B/32 ~0.22).
+semantic_min_similarity = 0.22
+# CLIP logit scale used for prompt ranking.
+semantic_logit_scale = 100.0
 remote_url = ""
 remote_api_key_env = "MEDIA_SORTER_WORKER_TOKEN"
 remote_timeout_secs = 60

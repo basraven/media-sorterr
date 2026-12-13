@@ -14,17 +14,37 @@ pub struct ClusterMember {
     pub time_is_observed: bool,
     pub visual_labels: Vec<VisualLabel>,
     pub visual_confidence: f32,
+    /// Compact scene signature from the visual analysis backend, when available.
+    pub visual_signature: Option<Vec<f32>>,
+    /// L2-normalized semantic embedding from an ONNX/remote backend, if available.
+    pub semantic_embedding: Option<Vec<f32>>,
 }
 
-/// Assign sorted members to bursts. A new cluster starts when the time gap
-/// exceeds `gap_hours`, or when both adjacent points are known and the jump
-/// exceeds `spatial_split_km`.
-pub fn cluster_members(members: &[ClusterMember], config: &ClusteringConfig) -> Vec<Vec<usize>> {
+/// One event-sized group plus a human-readable explanation of why it starts
+/// where it does. The note is surfaced in the review UI so a surprising group
+/// can be traced back to a time gap, a GPS jump, or a visual scene change.
+#[derive(Debug, Clone)]
+pub struct ClusterGroup {
+    pub indices: Vec<usize>,
+    pub boundary_note: Option<String>,
+}
+
+/// Assign sorted members to events. The time/GPS rules remain the hard
+/// boundaries; inside a session, a compact scene signature splits bursts when
+/// the content changes. Two deliberate safety valves keep the result from
+/// fragmenting: very short gaps never split on vision alone, and a nearly
+/// unchanged scene may bridge a longer gap.
+pub fn cluster_members(members: &[ClusterMember], config: &ClusteringConfig) -> Vec<ClusterGroup> {
     if members.is_empty() {
         return Vec::new();
     }
     let max_gap_secs = (config.gap_hours * 3600.0).round().max(1.0) as i64;
-    let mut clusters: Vec<Vec<usize>> = vec![vec![0]];
+    let event_gap_secs = (config.event_gap_minutes * 60.0).round().max(1.0) as i64;
+    let visual_min_gap_secs = config.visual_min_gap_seconds.max(0);
+    let mut groups: Vec<ClusterGroup> = vec![ClusterGroup {
+        indices: vec![0],
+        boundary_note: None,
+    }];
     let mut last_gps: Option<GeoPoint> = members[0].gps;
 
     for i in 1..members.len() {
@@ -42,17 +62,134 @@ pub fn cluster_members(members: &[ClusterMember], config: &ClusteringConfig) -> 
             }
             _ => None,
         };
-        if gap > max_gap_secs || spatial_jump.is_some() {
-            clusters.push(vec![i]);
+        let visual = member_distance(previous, current);
+        let bridge = config.visual_grouping
+            && gap > event_gap_secs
+            && visual
+                .map(|distance| distance.distance <= distance.bridge_threshold(config))
+                .unwrap_or(false);
+
+        let boundary = if gap > max_gap_secs {
+            Some(format!(
+                "new session: {:.1} h since the previous item",
+                gap as f64 / 3600.0
+            ))
+        } else if let Some(distance_km) = spatial_jump {
+            Some(format!("moved {distance_km:.1} km since the previous item"))
+        } else if gap > event_gap_secs && !bridge {
+            Some(format!(
+                "{:.0} min gap since the previous item",
+                gap as f64 / 60.0
+            ))
+        } else if config.visual_grouping
+            && gap >= visual_min_gap_secs
+            && visual
+                .map(|distance| distance.distance > distance.split_threshold(config))
+                .unwrap_or(false)
+        {
+            let distance = visual.unwrap();
+            Some(format!(
+                "{} after {:.0} min (distance {:.2})",
+                distance.kind.note(),
+                gap as f64 / 60.0,
+                distance.distance
+            ))
+        } else {
+            None
+        };
+
+        if let Some(note) = boundary {
+            groups.push(ClusterGroup {
+                indices: vec![i],
+                boundary_note: Some(note),
+            });
             last_gps = current.gps;
         } else {
-            clusters.last_mut().unwrap().push(i);
+            groups.last_mut().unwrap().indices.push(i);
             if current.gps.is_some() {
                 last_gps = current.gps;
             }
         }
     }
-    clusters
+    groups
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DistanceKind {
+    Semantic,
+    Scene,
+}
+
+impl DistanceKind {
+    fn note(self) -> &'static str {
+        match self {
+            DistanceKind::Semantic => "semantic scene change",
+            DistanceKind::Scene => "visual scene change",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MemberDistance {
+    kind: DistanceKind,
+    distance: f32,
+}
+
+impl MemberDistance {
+    fn split_threshold(self, config: &ClusteringConfig) -> f32 {
+        match self.kind {
+            DistanceKind::Semantic => config.semantic_split_threshold,
+            DistanceKind::Scene => config.visual_split_threshold,
+        }
+    }
+
+    fn bridge_threshold(self, config: &ClusteringConfig) -> f32 {
+        match self.kind {
+            DistanceKind::Semantic => config.semantic_bridge_threshold,
+            DistanceKind::Scene => {
+                if config.visual_bridge_threshold <= 0.0 {
+                    -1.0
+                } else {
+                    config.visual_bridge_threshold
+                }
+            }
+        }
+    }
+}
+
+fn member_distance(a: &ClusterMember, b: &ClusterMember) -> Option<MemberDistance> {
+    if let (Some(a), Some(b)) = (
+        a.semantic_embedding.as_deref(),
+        b.semantic_embedding.as_deref(),
+    ) {
+        if let Some(distance) = embedding_distance(a, b) {
+            return Some(MemberDistance {
+                kind: DistanceKind::Semantic,
+                distance,
+            });
+        }
+    }
+    crate::signature::distance(
+        a.visual_signature.as_deref()?,
+        b.visual_signature.as_deref()?,
+    )
+    .map(|distance| MemberDistance {
+        kind: DistanceKind::Scene,
+        distance,
+    })
+}
+
+fn embedding_distance(a: &[f32], b: &[f32]) -> Option<f32> {
+    if a.is_empty() || a.len() != b.len() {
+        return None;
+    }
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let norm_a = a.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let norm_b = b.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if norm_a <= f32::EPSILON || norm_b <= f32::EPSILON {
+        return None;
+    }
+    Some((1.0 - dot / (norm_a * norm_b)).clamp(0.0, 2.0))
 }
 
 /// 0..1 confidence in the grouping itself (not the activity name).
@@ -408,13 +545,20 @@ mod tests {
             time_is_observed: true,
             visual_labels: vec![],
             visual_confidence: 0.0,
+            visual_signature: None,
+            semantic_embedding: None,
         }
+    }
+
+    fn indices(groups: &[ClusterGroup]) -> Vec<Vec<usize>> {
+        groups.iter().map(|group| group.indices.clone()).collect()
     }
 
     #[test]
     fn time_gap_splits_bursts() {
         let cfg = ClusteringConfig {
             gap_hours: 4.0,
+            event_gap_minutes: 240.0,
             spatial_split_km: 0.0,
             ..Default::default()
         };
@@ -424,7 +568,7 @@ mod tests {
             member(dt(15, 0)),
             member(dt(20, 0)),
         ];
-        let clusters = cluster_members(&members, &cfg);
+        let clusters = indices(&cluster_members(&members, &cfg));
         assert_eq!(clusters, vec![vec![0, 1], vec![2], vec![3]]);
     }
 
@@ -432,6 +576,7 @@ mod tests {
     fn spatial_jump_splits_bursts() {
         let cfg = ClusteringConfig {
             gap_hours: 8.0,
+            event_gap_minutes: 480.0,
             spatial_split_km: 50.0,
             ..Default::default()
         };
@@ -447,8 +592,109 @@ mod tests {
             lon: 2.35,
             altitude_m: None,
         });
-        let clusters = cluster_members(&[a, b], &cfg);
+        let clusters = indices(&cluster_members(&[a, b], &cfg));
         assert_eq!(clusters, vec![vec![0], vec![1]]);
+    }
+
+    #[test]
+    fn visual_change_splits_within_event_gap() {
+        let cfg = ClusteringConfig {
+            event_gap_minutes: 20.0,
+            visual_grouping: true,
+            visual_split_threshold: 0.05,
+            visual_min_gap_seconds: 30,
+            ..Default::default()
+        };
+        let mut a = member(dt(9, 0));
+        a.visual_signature = Some(vec![0.0; 48]);
+        let mut b = member(dt(9, 10));
+        b.visual_signature = Some(vec![0.5; 48]);
+        let groups = cluster_members(&[a, b], &cfg);
+        assert_eq!(indices(&groups), vec![vec![0], vec![1]]);
+        assert!(groups[1]
+            .boundary_note
+            .as_deref()
+            .unwrap_or_default()
+            .contains("visual scene change"));
+    }
+
+    #[test]
+    fn short_gap_does_not_split_on_vision_alone() {
+        let cfg = ClusteringConfig {
+            event_gap_minutes: 20.0,
+            visual_grouping: true,
+            visual_split_threshold: 0.05,
+            visual_min_gap_seconds: 30,
+            ..Default::default()
+        };
+        let mut a = member(dt(9, 0));
+        a.visual_signature = Some(vec![0.0; 48]);
+        let mut b = member(dt(9, 0));
+        b.time = dt(9, 0) + chrono::Duration::seconds(10);
+        b.visual_signature = Some(vec![0.5; 48]);
+        let clusters = indices(&cluster_members(&[a, b], &cfg));
+        assert_eq!(clusters, vec![vec![0, 1]]);
+    }
+
+    #[test]
+    fn event_gap_splits_unless_scene_bridges() {
+        let cfg = ClusteringConfig {
+            event_gap_minutes: 20.0,
+            visual_grouping: true,
+            visual_bridge_threshold: 0.025,
+            ..Default::default()
+        };
+        let mut a = member(dt(9, 0));
+        a.visual_signature = Some(vec![0.0; 48]);
+        let mut b = member(dt(9, 45));
+        b.visual_signature = Some(vec![0.0; 48]);
+        let mut c = member(dt(9, 45));
+        c.time = dt(9, 45) + chrono::Duration::seconds(1);
+        c.visual_signature = Some(vec![0.5; 48]);
+        // Same scene bridges the 45 min gap, a different scene does not.
+        let bridged = indices(&cluster_members(&[a.clone(), b], &cfg));
+        assert_eq!(bridged, vec![vec![0, 1]]);
+        let split = indices(&cluster_members(&[a, c], &cfg));
+        assert_eq!(split, vec![vec![0], vec![1]]);
+    }
+
+    #[test]
+    fn semantic_embedding_splits_when_available() {
+        let cfg = ClusteringConfig {
+            event_gap_minutes: 30.0,
+            visual_grouping: true,
+            semantic_split_threshold: 0.25,
+            visual_min_gap_seconds: 0,
+            ..Default::default()
+        };
+        let mut a = member(dt(9, 0));
+        a.semantic_embedding = Some(vec![1.0, 0.0, 0.0]);
+        let mut b = member(dt(9, 10));
+        b.semantic_embedding = Some(vec![-1.0, 0.0, 0.0]);
+        let groups = cluster_members(&[a, b], &cfg);
+        assert_eq!(indices(&groups), vec![vec![0], vec![1]]);
+        assert!(groups[1]
+            .boundary_note
+            .as_deref()
+            .unwrap_or_default()
+            .contains("semantic scene change"));
+    }
+
+    #[test]
+    fn semantic_embedding_keeps_same_scene_together() {
+        let cfg = ClusteringConfig {
+            event_gap_minutes: 30.0,
+            visual_grouping: true,
+            semantic_split_threshold: 0.25,
+            visual_min_gap_seconds: 0,
+            ..Default::default()
+        };
+        let mut a = member(dt(9, 0));
+        a.semantic_embedding = Some(vec![1.0, 0.0, 0.0]);
+        let mut b = member(dt(9, 10));
+        b.semantic_embedding = Some(vec![0.99, 0.01, 0.0]);
+        let groups = cluster_members(&[a, b], &cfg);
+        assert_eq!(indices(&groups), vec![vec![0, 1]]);
     }
 
     #[test]

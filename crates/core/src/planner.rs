@@ -4,10 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use chrono::{NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
+use crate::archive_learning::{
+    folder_label_from_relative_dir, suggest_archive_label, ArchiveFolderProfile, ArchiveLabelIndex,
+    ArchiveMatchInput, ArchiveSceneSample,
+};
 use crate::cancel::CancelToken;
 use crate::cluster::{
     aggregate_labels, cluster_confidence, cluster_members, infer_activity,
@@ -19,8 +23,10 @@ use crate::pathfmt::{
     ensure_within, render_filename, render_folder, sanitize_filename_override,
     sanitize_relative_dir, PathAllocator, TemplateContext,
 };
-use crate::scanner::{scan_landing, LandingFile, ScanOptions, ScanReport};
-use crate::settling::SettlingGuard;
+use crate::scanner::{
+    media_kind_for_extension, scan_landing, LandingFile, ScanOptions, ScanReport,
+};
+use crate::settling::{system_time_to_utc, SettlingGuard};
 use crate::store::StateStore;
 use crate::traits::{
     Geocoder, InferenceBackend, MediaProbe, ProbeResult, VisualInput, VisualResult,
@@ -60,11 +66,27 @@ struct WorkingItem {
     probe_failed: bool,
 }
 
+#[derive(Debug, Clone)]
+struct ArchiveCandidate {
+    relative_path: PathBuf,
+    absolute_path: PathBuf,
+    folder_key: String,
+    folder_label: String,
+    size_bytes: u64,
+    modified_at: DateTime<Utc>,
+    kind: MediaKind,
+}
+
 impl WorkingItem {
     fn member(&self) -> ClusterMember {
-        let (labels, visual_conf) = match &self.visual {
-            Some(v) if v.error.is_none() => (v.labels.clone(), v.confidence),
-            _ => (Vec::new(), 0.0),
+        let (labels, visual_conf, signature, embedding) = match &self.visual {
+            Some(v) if v.error.is_none() => (
+                v.labels.clone(),
+                v.confidence,
+                (!v.signature.is_empty()).then(|| v.signature.clone()),
+                (!v.embedding.is_empty()).then(|| v.embedding.clone()),
+            ),
+            _ => (Vec::new(), 0.0, None, None),
         };
         ClusterMember {
             time: self.capture_time,
@@ -73,6 +95,8 @@ impl WorkingItem {
             time_is_observed: self.capture_time_source.is_observed(),
             visual_labels: labels,
             visual_confidence: visual_conf,
+            visual_signature: signature,
+            semantic_embedding: embedding,
         }
     }
 }
@@ -210,6 +234,10 @@ impl Engine {
         self.visual_pass(&progress, &mut working, &mut plan_warnings)
             .await;
         crate::cancel::check(&cancel)?;
+        let archive_labels = self
+            .refresh_archive_labels(&progress, &cancel, &mut plan_warnings)
+            .await?;
+        crate::cancel::check(&cancel)?;
 
         let mut order: Vec<usize> = (0..working.len()).collect();
         order.sort_by_key(|&i| working[i].capture_time);
@@ -221,6 +249,7 @@ impl Engine {
                 &mut working,
                 &order,
                 &mut item_cluster,
+                &archive_labels,
                 &mut plan_warnings,
             )
             .await;
@@ -636,7 +665,11 @@ impl Engine {
         }
         let inputs: Vec<VisualInput> = working
             .iter()
-            .filter(|w| w.file.media_kind == MediaKind::Photo)
+            .filter(|w| match w.file.media_kind {
+                MediaKind::Photo => true,
+                MediaKind::Video => self.config.inference.video_frames > 0,
+                MediaKind::Other => false,
+            })
             .map(|w| VisualInput {
                 id: w.id.clone(),
                 path: w.file.path.clone(),
@@ -679,18 +712,294 @@ impl Engine {
                 vec![],
             );
         }
-        if need_hash {
+        if need_hash && self.config.inference.video_frames == 0 {
             let videos = working
                 .iter()
                 .filter(|w| w.file.media_kind == MediaKind::Video)
                 .count();
             if videos > 0 {
                 plan_warnings.push(format!(
-                    "{videos} video file(s) have no perceptual hash in this build; video content \
-                     dedupe requires the optional FFmpeg feature"
+                    "{videos} video file(s) have no perceptual hash; set \
+                     inference.video_frames > 0 and install ffmpeg to include video frames"
                 ));
             }
         }
+    }
+
+    async fn refresh_archive_labels<F>(
+        &self,
+        progress: &F,
+        cancel: &CancelToken,
+        plan_warnings: &mut Vec<String>,
+    ) -> Result<ArchiveLabelIndex>
+    where
+        F: Fn(AnalysisProgress) + Send + Sync,
+    {
+        if !self.config.archive_learning.enabled {
+            return Ok(ArchiveLabelIndex::default());
+        }
+        if !self.inference.supports_embeddings()
+            && !self.config.archive_learning.allow_scene_signature_fallback
+        {
+            tracing::debug!(
+                "archive label learning needs semantic embeddings; skipping until an ONNX \
+                 or remote embedding backend is configured"
+            );
+            return Ok(self.state.load_archive_labels().unwrap_or_default());
+        }
+        let landing_has_visuals = self.config.inference.visual_analysis
+            || matches!(
+                self.config.dedupe.mode,
+                crate::config::DedupeMode::Perceptual
+            );
+        if !landing_has_visuals && !self.config.archive_learning.allow_scene_signature_fallback {
+            return Ok(self.state.load_archive_labels().unwrap_or_default());
+        }
+        if !self.inference.available() {
+            plan_warnings.push(
+                "archive label learning is enabled but the inference backend is unavailable; \
+                 using the existing archive label cache"
+                    .into(),
+            );
+            return Ok(self.state.load_archive_labels().unwrap_or_default());
+        }
+        let archive_root = match absolute(&self.config.paths.archive_root) {
+            Ok(root) => root,
+            Err(err) => {
+                plan_warnings.push(format!("archive label learning skipped: {err:#}"));
+                return Ok(self.state.load_archive_labels().unwrap_or_default());
+            }
+        };
+        if !archive_root.is_dir() {
+            return Ok(self.state.load_archive_labels().unwrap_or_default());
+        }
+        let quarantine = self.config.archive_dedup.quarantine_dir.clone();
+        let accepts = self.config.clone();
+        let video_frames = self.config.inference.video_frames;
+        let root = archive_root.clone();
+        let candidates = tokio::task::spawn_blocking(move || -> Vec<ArchiveCandidate> {
+            let mut out = Vec::new();
+            let quarantine_path = root.join(&quarantine);
+            for entry in walkdir::WalkDir::new(&root)
+                .follow_links(false)
+                .into_iter()
+                .filter_entry(|entry| {
+                    !entry.path().starts_with(&quarantine_path)
+                        && (entry.depth() == 0
+                            || !entry.file_name().to_string_lossy().starts_with('.'))
+                })
+                .filter_map(|entry| entry.ok())
+            {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let path = entry.path();
+                let ext = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(|ext| ext.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if !accepts.accepts_extension(&ext) {
+                    continue;
+                }
+                let kind = media_kind_for_extension(&ext);
+                if kind != MediaKind::Photo && !(kind == MediaKind::Video && video_frames > 0) {
+                    continue;
+                }
+                let relative_path = match path.strip_prefix(&root) {
+                    Ok(relative) => relative.to_path_buf(),
+                    Err(_) => continue,
+                };
+                let parent = match relative_path.parent() {
+                    Some(parent) if !parent.as_os_str().is_empty() => parent,
+                    _ => continue,
+                };
+                let Some(folder_label) = folder_label_from_relative_dir(parent) else {
+                    continue;
+                };
+                let metadata = match entry.metadata() {
+                    Ok(metadata) => metadata,
+                    Err(_) => continue,
+                };
+                let folder_key = parent.to_string_lossy().replace('\\', "/");
+                let modified_at = metadata
+                    .modified()
+                    .map(system_time_to_utc)
+                    .unwrap_or_else(|_| Utc::now());
+                out.push(ArchiveCandidate {
+                    relative_path,
+                    absolute_path: path.to_path_buf(),
+                    folder_key,
+                    folder_label,
+                    size_bytes: metadata.len(),
+                    modified_at,
+                    kind,
+                });
+            }
+            out.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+            out
+        })
+        .await
+        .unwrap_or_default();
+        crate::cancel::check(cancel)?;
+
+        let index = self.state.load_archive_labels().unwrap_or_default();
+        let max_samples = self.config.archive_learning.max_samples_per_folder.max(1);
+        let mut by_folder: BTreeMap<String, Vec<ArchiveCandidate>> = BTreeMap::new();
+        for candidate in candidates {
+            by_folder
+                .entry(candidate.folder_key.clone())
+                .or_default()
+                .push(candidate);
+        }
+
+        let mut next_index = ArchiveLabelIndex::default();
+        let mut pending: Vec<ArchiveCandidate> = Vec::new();
+        for (folder_key, mut files) in by_folder {
+            files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+            let existing = index.folders.get(&folder_key);
+            let folder_label = existing
+                .map(|profile| profile.label.clone())
+                .or_else(|| files.first().map(|file| file.folder_label.clone()))
+                .unwrap_or_default();
+            let selected = select_folder_samples(&files, existing, max_samples);
+            let mut samples = Vec::new();
+            for file in &selected {
+                let existing_sample = existing.and_then(|profile| {
+                    profile
+                        .samples
+                        .iter()
+                        .find(|sample| sample.relative_path == file.relative_path)
+                });
+                let current = existing_sample
+                    .map(|sample| sample.is_current(file.size_bytes, file.modified_at))
+                    .unwrap_or(false);
+                let needs_analysis = !current
+                    || existing_sample
+                        .map(|sample| !sample.has_content())
+                        .unwrap_or(true);
+                if needs_analysis && pending.len() < self.config.archive_learning.max_index_per_run
+                {
+                    pending.push(file.clone());
+                }
+                let sample = existing_sample
+                    .filter(|_| current)
+                    .cloned()
+                    .unwrap_or_else(|| ArchiveSceneSample {
+                        relative_path: file.relative_path.clone(),
+                        size_bytes: file.size_bytes,
+                        modified_at: file.modified_at,
+                        signature: Vec::new(),
+                        embedding: Vec::new(),
+                        labels: Vec::new(),
+                    });
+                samples.push(sample);
+            }
+            if !samples.is_empty() {
+                next_index.folders.insert(
+                    folder_key,
+                    ArchiveFolderProfile {
+                        label: folder_label,
+                        samples,
+                    },
+                );
+            }
+        }
+        let mut index = next_index;
+
+        let total_pending = pending.len();
+        let mut analyzed = 0usize;
+        let mut failures = 0usize;
+        let mut semantic_seen = false;
+        for chunk in pending.chunks(16) {
+            crate::cancel::check(cancel)?;
+            let inputs: Vec<VisualInput> = chunk
+                .iter()
+                .map(|candidate| VisualInput {
+                    id: candidate.relative_path.to_string_lossy().to_string(),
+                    path: candidate.absolute_path.clone(),
+                    kind: candidate.kind,
+                })
+                .collect();
+            match self.inference.analyze(&inputs).await {
+                Ok(results) => {
+                    let by_id: HashMap<&str, &VisualResult> = results
+                        .iter()
+                        .map(|result| (result.id.as_str(), result))
+                        .collect();
+                    for candidate in chunk {
+                        let id = candidate.relative_path.to_string_lossy().to_string();
+                        let Some(result) = by_id.get(id.as_str()) else {
+                            failures += 1;
+                            continue;
+                        };
+                        if result.error.is_some() {
+                            failures += 1;
+                        }
+                        if !result.embedding.is_empty() {
+                            semantic_seen = true;
+                        }
+                        if let Some(profile) = index.folders.get_mut(&candidate.folder_key) {
+                            if let Some(sample) = profile
+                                .samples
+                                .iter_mut()
+                                .find(|sample| sample.relative_path == candidate.relative_path)
+                            {
+                                sample.signature = result.signature.clone();
+                                sample.embedding = result.embedding.clone();
+                                sample.labels = result
+                                    .labels
+                                    .iter()
+                                    .map(|label| label.label.clone())
+                                    .collect();
+                                sample.size_bytes = candidate.size_bytes;
+                                sample.modified_at = candidate.modified_at;
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    failures += chunk.len();
+                    plan_warnings.push(format!("archive label analysis failed: {err:#}"));
+                }
+            }
+            analyzed += chunk.len();
+            self.emit(
+                progress,
+                AnalysisStage::Enriching,
+                analyzed,
+                total_pending,
+                format!("learning archive labels {analyzed}/{total_pending}"),
+                vec![],
+            );
+            if !semantic_seen
+                && !self.config.archive_learning.allow_scene_signature_fallback
+                && analyzed >= 16
+            {
+                plan_warnings.push(
+                    "archive label learning paused: the inference backend returned no semantic \
+                     embeddings"
+                        .into(),
+                );
+                break;
+            }
+        }
+        if failures > 0 {
+            plan_warnings.push(format!(
+                "archive label learning could not analyze {failures} file(s); \
+                 they will be retried on the next run"
+            ));
+        }
+        index.updated_at = Utc::now();
+        if let Err(err) = self.state.save_archive_labels(&index) {
+            plan_warnings.push(format!("saving archive label cache failed: {err:#}"));
+        } else if !pending.is_empty() {
+            plan_warnings.push(format!(
+                "archive label cache refreshed with {} sample(s)",
+                index.content_sample_count()
+            ));
+        }
+        Ok(index)
     }
 
     async fn build_clusters<F>(
@@ -699,6 +1008,7 @@ impl Engine {
         working: &mut [WorkingItem],
         order: &[usize],
         item_cluster: &mut [usize],
+        archive_labels: &ArchiveLabelIndex,
         plan_warnings: &mut Vec<String>,
     ) -> Vec<Cluster>
     where
@@ -708,7 +1018,8 @@ impl Engine {
         let groups = cluster_members(&members, &self.config.clustering);
         let total = groups.len();
         let mut clusters = Vec::with_capacity(total);
-        for (ci, positions) in groups.iter().enumerate() {
+        for (ci, group) in groups.iter().enumerate() {
+            let positions = &group.indices;
             let indices: Vec<usize> = positions.iter().map(|&pos| order[pos]).collect();
             let subset: Vec<ClusterMember> =
                 positions.iter().map(|&pos| members[pos].clone()).collect();
@@ -738,7 +1049,41 @@ impl Engine {
             } else {
                 None
             };
-            let label = infer_activity(&subset, start, &self.config.clustering, place.as_ref());
+            let mut label = infer_activity(&subset, start, &self.config.clustering, place.as_ref());
+            if should_try_archive_label(&label, &self.config.archive_learning) {
+                let inputs: Vec<ArchiveMatchInput<'_>> = subset
+                    .iter()
+                    .map(|member| ArchiveMatchInput {
+                        signature: member.visual_signature.as_deref().unwrap_or(&[]),
+                        embedding: member.semantic_embedding.as_deref().unwrap_or(&[]),
+                    })
+                    .filter(ArchiveMatchInput::has_content)
+                    .collect();
+                if let Some(suggestion) =
+                    suggest_archive_label(&inputs, archive_labels, &self.config.archive_learning)
+                {
+                    let confidence = (0.55 + suggestion.score * 0.4).clamp(0.0, 0.95);
+                    let method = if suggestion.semantic_votes > 0 {
+                        "semantic"
+                    } else {
+                        "scene"
+                    };
+                    label = InferredValue {
+                        value: Some(suggestion.label.clone()),
+                        source: ValueSource::ArchiveLabel,
+                        confidence,
+                        note: Some(format!(
+                            "archive match: {} of {} item(s) resemble '{}' ({} match, avg similarity {:.2}); folder {}",
+                            suggestion.votes,
+                            inputs.len(),
+                            suggestion.label,
+                            method,
+                            suggestion.avg_similarity,
+                            suggestion.folder
+                        )),
+                    };
+                }
+            }
             let confidence = cluster_confidence(&subset, start, end, &self.config.clustering);
             let low_confidence = confidence < self.config.clustering.low_confidence_threshold
                 || label.confidence < self.config.clustering.activity_confidence_threshold
@@ -889,6 +1234,7 @@ impl Engine {
                 transfer_mode: None,
                 item_ids: indices.iter().map(|&i| working[i].id.clone()).collect(),
                 warnings: Vec::new(),
+                grouping_note: group.boundary_note.clone(),
                 visual_summary,
             });
             self.emit(
@@ -1461,6 +1807,62 @@ fn template_context(item: &PlanItem, cluster: Option<&Cluster>) -> TemplateConte
         original_filename,
         extension,
         cluster_id: item.cluster_id.clone(),
+    }
+}
+
+fn select_folder_samples(
+    files: &[ArchiveCandidate],
+    existing: Option<&ArchiveFolderProfile>,
+    max_samples: usize,
+) -> Vec<ArchiveCandidate> {
+    let mut selected = Vec::new();
+    if let Some(profile) = existing {
+        for sample in &profile.samples {
+            if let Some(file) = files
+                .iter()
+                .find(|file| file.relative_path == sample.relative_path)
+            {
+                selected.push(file.clone());
+            }
+            if selected.len() >= max_samples {
+                break;
+            }
+        }
+    }
+    if selected.len() < max_samples && !files.is_empty() {
+        let slots = max_samples;
+        for slot in 0..slots {
+            let index = if slots <= 1 {
+                files.len() / 2
+            } else {
+                slot * (files.len() - 1) / (slots - 1)
+            };
+            let candidate = files[index].clone();
+            if !selected
+                .iter()
+                .any(|file| file.relative_path == candidate.relative_path)
+            {
+                selected.push(candidate);
+            }
+            if selected.len() >= max_samples {
+                break;
+            }
+        }
+    }
+    selected
+}
+
+fn should_try_archive_label(
+    label: &InferredValue<String>,
+    config: &crate::config::ArchiveLearningConfig,
+) -> bool {
+    if !config.enabled {
+        return false;
+    }
+    match label.source {
+        ValueSource::Default | ValueSource::VisualInference | ValueSource::Unknown => true,
+        ValueSource::ReverseGeocode => config.override_geocoded,
+        _ => false,
     }
 }
 

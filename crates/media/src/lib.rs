@@ -5,6 +5,8 @@ pub mod filename_time;
 pub mod geocode;
 pub mod inference;
 pub mod mp4;
+#[cfg(feature = "onnx")]
+pub mod onnx;
 pub mod probe;
 pub mod visual;
 

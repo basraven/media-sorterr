@@ -148,6 +148,7 @@ pub enum ValueSource {
     ClusterNeighbor,
     ReverseGeocode,
     VisualInference,
+    ArchiveLabel,
     User,
     Default,
 }
@@ -400,6 +401,9 @@ pub struct Cluster {
     pub transfer_mode: Option<TransferMode>,
     pub item_ids: Vec<String>,
     pub warnings: Vec<String>,
+    /// Why this group starts where it does (time gap, GPS jump, or scene change).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grouping_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visual_summary: Option<VisualSummary>,
 }

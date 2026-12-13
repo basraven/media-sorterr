@@ -22,3 +22,6 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[features]
+onnx = ["media-sorterr-media/onnx"]

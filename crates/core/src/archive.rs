@@ -472,6 +472,7 @@ impl Engine {
                 transfer_mode: Some(TransferMode::Move),
                 item_ids,
                 warnings: cluster_warnings,
+                grouping_note: None,
                 visual_summary: None,
             });
         }

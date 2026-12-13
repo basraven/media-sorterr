@@ -46,6 +46,8 @@ max_perceptual_compare = 10000000
 backend = "local"
 device = "cpu"
 visual_analysis = true
+# The container image intentionally does not ship ffmpeg; keep videos metadata-only.
+video_frames = 0
 
 [geocoding]
 enabled = true

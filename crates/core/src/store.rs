@@ -48,6 +48,10 @@ impl StateStore {
         self.root.join("geocode-cache.json")
     }
 
+    pub fn archive_labels_path(&self) -> PathBuf {
+        self.root.join("archive-labels.json")
+    }
+
     pub fn events_path(&self) -> PathBuf {
         self.root.join("events.ndjson")
     }
@@ -181,6 +185,25 @@ impl StateStore {
         index.updated_at = Utc::now();
         self.save_archive_index(&index)?;
         Ok(index)
+    }
+
+    // -- events --------------------------------------------------------------
+
+    pub fn load_archive_labels(&self) -> Result<crate::archive_learning::ArchiveLabelIndex> {
+        let path = self.archive_labels_path();
+        if !path.is_file() {
+            return Ok(crate::archive_learning::ArchiveLabelIndex::default());
+        }
+        let bytes = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+        serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))
+    }
+
+    pub fn save_archive_labels(
+        &self,
+        index: &crate::archive_learning::ArchiveLabelIndex,
+    ) -> Result<()> {
+        self.ensure()?;
+        atomic_write_json(&self.archive_labels_path(), index).context("save archive label index")
     }
 
     // -- events --------------------------------------------------------------

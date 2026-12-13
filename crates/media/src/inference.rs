@@ -6,20 +6,24 @@ use async_trait::async_trait;
 use media_sorterr_core::config::{InferenceConfig, InferenceDevice};
 use media_sorterr_core::traits::{InferenceBackend, VisualFeatures, VisualInput, VisualResult};
 
-use crate::visual::analyze_image;
+use crate::visual::{analyze_image, analyze_video};
 
-/// CPU visual backend: resize, colour/edge heuristics, 64-bit dHash.
+/// CPU visual backend: resize, colour/edge heuristics, 64-bit dHash, and a
+/// compact scene signature. Videos use an optional `ffmpeg` keyframe when
+/// `video_frames > 0`.
 #[derive(Debug, Clone)]
 pub struct LocalHeuristic {
     max_pixels: u64,
     visual_enabled: bool,
+    video_frames: usize,
 }
 
 impl LocalHeuristic {
-    pub fn new(max_pixels: u64, visual_enabled: bool) -> Self {
+    pub fn new(max_pixels: u64, visual_enabled: bool, video_frames: usize) -> Self {
         Self {
             max_pixels,
             visual_enabled,
+            video_frames,
         }
     }
 }
@@ -41,10 +45,17 @@ impl InferenceBackend for LocalHeuristic {
             let id = input.id.clone();
             let max_pixels = self.max_pixels;
             let want_labels = self.visual_enabled;
-            let result =
-                tokio::task::spawn_blocking(move || analyze_image(&path, max_pixels, want_labels))
-                    .await
-                    .context("visual analysis task failed")?;
+            let video_frames = self.video_frames;
+            let kind = input.kind;
+            let result = tokio::task::spawn_blocking(move || {
+                if kind == media_sorterr_core::types::MediaKind::Video {
+                    analyze_video(&path, max_pixels, want_labels, video_frames)
+                } else {
+                    analyze_image(&path, max_pixels, want_labels)
+                }
+            })
+            .await
+            .context("visual analysis task failed")?;
             match result {
                 Ok(analysis) => out.push(VisualResult {
                     id,
@@ -57,6 +68,8 @@ impl InferenceBackend for LocalHeuristic {
                         green_ratio: analysis.features.green_ratio,
                         edge_density: analysis.features.edge_density,
                     }),
+                    signature: analysis.signature,
+                    embedding: analysis.embedding,
                     confidence: analysis.confidence,
                     error: None,
                 }),
@@ -130,6 +143,10 @@ impl InferenceBackend for RemoteWorker {
         self.device
     }
 
+    fn supports_embeddings(&self) -> bool {
+        true
+    }
+
     async fn analyze(&self, inputs: &[VisualInput]) -> Result<Vec<VisualResult>> {
         let request = RemoteRequest {
             version: 1,
@@ -163,13 +180,32 @@ pub fn backend_from_config(
             if config.device == InferenceDevice::Gpu {
                 tracing::warn!(
                     "inference.device=gpu requested with the local heuristic backend; \
-                     running on CPU (build with ONNX support or use inference.backend=remote)"
+                     running on CPU (use inference.backend=onnx or remote)"
                 );
             }
             Ok(std::sync::Arc::new(LocalHeuristic::new(
                 config.max_image_pixels,
                 config.visual_analysis,
+                config.video_frames,
             )))
+        }
+        media_sorterr_core::config::InferenceBackendKind::Onnx => {
+            #[cfg(feature = "onnx")]
+            {
+                Ok(std::sync::Arc::new(crate::onnx::OnnxBackend::new(config)?))
+            }
+            #[cfg(not(feature = "onnx"))]
+            {
+                tracing::warn!(
+                    "inference.backend=onnx but this build lacks the onnx feature; \
+                     using local heuristics"
+                );
+                Ok(std::sync::Arc::new(LocalHeuristic::new(
+                    config.max_image_pixels,
+                    config.visual_analysis,
+                    config.video_frames,
+                )))
+            }
         }
         media_sorterr_core::config::InferenceBackendKind::Remote => {
             Ok(std::sync::Arc::new(RemoteWorker::new(config)?))

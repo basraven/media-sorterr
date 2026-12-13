@@ -43,6 +43,8 @@ device = "cpu"
 # Enable for visual scene labels/perceptual hashes; this 2.5 GB fixture is slow to
 # decode in a debug build. Use release (or set true) when you want visual labels.
 visual_analysis = false
+# No ffmpeg in the default dev environment; keep videos metadata-only.
+video_frames = 0
 
 [geocoding]
 enabled = true

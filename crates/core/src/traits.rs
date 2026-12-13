@@ -51,6 +51,14 @@ pub struct VisualResult {
     pub perceptual_hash: Option<String>,
     pub labels: Vec<VisualLabel>,
     pub features: Option<VisualFeatures>,
+    /// Compact 4x4 YCbCr scene layout. Optional so remote workers can adopt it
+    /// without breaking older clients.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signature: Vec<f32>,
+    /// L2-normalized semantic embedding from an ONNX/remote model, if available.
+    /// Used for content grouping and archive-label matching.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embedding: Vec<f32>,
     pub confidence: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -79,6 +87,12 @@ pub trait InferenceBackend: Send + Sync {
     /// worker that is unreachable is still "available" until the call fails.
     fn available(&self) -> bool {
         true
+    }
+
+    /// Whether `analyze` can return semantic embeddings. Archive-label learning
+    /// uses this to avoid scanning the archive with a signature-only backend.
+    fn supports_embeddings(&self) -> bool {
+        false
     }
 
     async fn analyze(&self, inputs: &[VisualInput]) -> Result<Vec<VisualResult>>;

@@ -40,7 +40,7 @@ media-sorterr/
 │   │       ├── pathfmt.rs         # tokens, sanitization, collision suffixes
 │   │       ├── settling.rs        # persisted partial-write guard
 │   │       ├── scanner.rs         # read-only landing-zone walk
-│   │       ├── cluster.rs         # time/spatial burst clustering + confidence
+│   │       ├── cluster.rs         # time/GPS + scene-change clustering, evidence, confidence
 │   │       ├── planner.rs         # analysis orchestration + plan construction
 │   │       ├── executor.rs        # EXDEV-safe copy/move, verify, rollback
 │   │       ├── store.rs           # atomic JSON state, plans, ledgers, archive index
@@ -51,8 +51,9 @@ media-sorterr/
 │   │       ├── probe.rs           # JPEG/TIFF EXIF, MP4/QuickTime, image dimensions
 │   │       ├── filename_time.rs   # camera/screenshot filename timestamp parsing
 │   │       ├── mp4.rs             # pure-Rust mvhd box reader
-│   │       ├── visual.rs          # resized visual features + dHash
-│   │       ├── inference.rs       # LocalHeuristic + RemoteWorker + device policy
+│   │       ├── visual.rs          # resized features, dHash, 4x4 scene signature, video frames
+│   │       ├── onnx.rs            # optional tract-onnx semantic embeddings + CLIP prompts
+│   │       ├── inference.rs       # LocalHeuristic + OnnxBackend + RemoteWorker + device policy
 │   │       ├── geocode.rs         # Nominatim + persistent cache
 │   │       └── build.rs           # factory: Config -> Engine
 │   ├── server/                    # media-sorterr-server — axum API, auth, jobs, ntfy, UI
@@ -107,12 +108,13 @@ See `config/example.toml` for the full annotated schema. Key sections:
 | `[server]` | bind address, public base URL, request body limits |
 | `[paths]` | landing zone, archive root, state dir |
 | `[scan]` | extensions, recursion, hidden-file policy, settling window |
-| `[clustering]` | time gap, spatial split, extrapolation switches, default UTC offset |
+| `[clustering]` | event gap, scene/semantic split thresholds, spatial split, extrapolation switches, default UTC offset |
 | `[folders]` | folder/filename templates, sanitization limits, collision policy |
 | `[transfer]` | global default mode, hash verification, mtime preservation |
 | `[dedupe]` | off/exact/perceptual, archive index checks |
 | `[archive_dedup]` | archive scan mode, keeper policy, quarantine dir, comparison bound |
-| `[inference]` | backend (local/remote), device (cpu/gpu/auto), thresholds |
+| `[archive_learning]` | sample archive folders, semantic/scene match thresholds, label voting |
+| `[inference]` | backend (local/remote), optional ONNX model, video frames, device policy |
 | `[geocoding]` | reverse-geocoding endpoint (Nominatim; enabled in example/Docker, coordinates leave the host), cache TTL |
 | `[metadata]` | opt-in write-back / sidecar (never part of commit 1) |
 | `[notifications.ntfy]` | server, topic, auth env, events |
@@ -132,21 +134,23 @@ See `config/example.toml` for the full annotated schema. Key sections:
 
 ### Inference / GPU policy
 
-`InferenceBackend` is a trait with two implementations in the scaffold:
+`InferenceBackend` is a trait with three implementations:
 
-* `LocalHeuristic` — CPU, decoded/resized images → color/edge features + dHash;
-  safe on CPU-only machines and the default.
-* `RemoteWorker` — HTTP JSON client for a future GPU node; disabled unless
+* `LocalHeuristic` — CPU, decoded/resized images → color/edge features + dHash +
+  scene signature; safe on CPU-only machines and the default.
+* `OnnxBackend` — optional `onnx` feature, pure-Rust `tract-onnx` CPU inference.
+  Produces semantic embeddings and optional zero-shot/classification labels.
+* `RemoteWorker` — HTTP JSON client for a GPU node; disabled unless
   `inference.backend = "remote"`. A remote worker must share the landing/archive
   storage or receive thumbnails; the request schema is versioned:
   `POST {remote_url}/v1/analyze` with
   `{"version":1,"items":[{"id","path","kind"}]}` →
-  `{"results":[{id,perceptual_hash,labels,features,confidence,error}]}`.
+  `{"results":[{id,perceptual_hash,labels,features,signature,embedding,confidence,error}]}`.
 
-`inference.device = "gpu"` with the local backend logs a warning and falls back to
-CPU until the optional ONNX backend (CPU/CUDA/TensorRT/DirectML) is enabled. This is
-deliberate: the default installation must run on a CPU-only box with no model
-download at startup.
+`inference.device = "gpu"` with a local backend logs a warning and runs on CPU.
+The local ONNX backend is CPU-only; use `inference.backend = "remote"` for GPU
+execution providers. This is deliberate: the default installation must run on a
+CPU-only box with no model download at startup.
 
 ## 4. On-disk state and formats
 
@@ -154,6 +158,7 @@ download at startup.
 <state_dir>/
 ├── observations.json          # settling guard (path, size, mtime, first/last seen)
 ├── archive-index.json         # sha256 -> archived path/size/batch/item
+├── archive-labels.json        # folder label -> sampled signatures/embeddings
 ├── geocode-cache.json         # rounded lat/lon -> place + fetched_at
 ├── plans/<batch_id>.json      # Commit 1 output; mutable during review only
 ├── ledgers/<batch_id>.json    # Commit 2 audit + rollback source of truth
@@ -316,13 +321,40 @@ file in place and records the error; the source is never deleted before verifica
   remain unchanged for `scan.settle_window_secs`. Observations persist across restarts.
   With `settle_max_wait_secs > 0` the analysis job waits for already-known files to
   settle before planning (new arrivals after the wait begin are handled next run).
-* **Clustering:** sort by effective capture time; start a new cluster when the gap
-  exceeds `clustering.gap_hours` (default 6). If both clusters have GPS and the jump
+* **Clustering:** sort by effective capture time; start a new event when the gap
+  exceeds `clustering.gap_hours` (default 6). Inside that session cap, a pause longer
+  than `clustering.event_gap_minutes` (default 30) starts a new event unless the
+  scene signature is nearly unchanged (`clustering.visual_bridge_threshold`).
+  When visual analysis is available, a larger scene change also splits an event
+  (`clustering.visual_split_threshold`), except inside rapid bursts
+  (`clustering.visual_min_gap_seconds`). If both clusters have GPS and the jump
   exceeds `clustering.spatial_split_km`, split as well. Optional cluster-centroid
   extrapolation fills missing GPS for nearby members. Missing UTC offsets are
   borrowed from neighbors, derived from filename-vs-QuickTime differences, or taken
   from `clustering.default_utc_offset_minutes`; UTC QuickTime times are converted to
   local before folder paths are resolved.
+* **Scene signatures:** each analyzed image gets a compact 4x4 YCbCr layout
+  signature. It is not a semantic embedding, but it is cheap, exposure-tolerant,
+  and effective at separating "different room/place/setting" from "another frame
+  of the same moment". The same signal is stored on `VisualResult`, so a remote
+  worker can return a stronger embedding later without changing the planner.
+  Videos optionally contribute one or more `ffmpeg` keyframes; without `ffmpeg`
+  they remain metadata-only.
+* **Semantic embeddings:** the optional `onnx` feature adds a pure-Rust
+  `tract-onnx` backend. It accepts a user-supplied vision model and stores an
+  L2-normalized embedding on `VisualResult` and `ClusterMember`. When both
+  adjacent items have embeddings, clustering uses cosine distance
+  (`semantic_split_threshold` / `semantic_bridge_threshold`) instead of the
+  coarse scene layout. A 512-dimensional CLIP ViT-B/32 model also gets zero-shot
+  activity labels from the bundled prompt embeddings in
+  `crates/media/assets/clip_vit_b32_prompts.json`. The CLIP ViT-B/32 image
+  encoder itself is embedded in the binary behind the `onnx` feature, so no
+  external model download is needed. GPU providers remain the remote worker's
+  job; the local ONNX backend is CPU-only. See
+  [`docs/SEMANTIC.md`](SEMANTIC.md) for tuning.
+* **Grouping evidence:** every event boundary records a `grouping_note` (time gap,
+  GPS jump, visual scene change, or semantic change) that is shown in the review
+  UI.
 * **Confidence:** blend of evidence coverage (EXIF time, GPS, device), burst
   tightness, cluster size, and visual-label agreement. Clusters below
   `clustering.low_confidence_threshold` are flagged in the plan and the GUI; the
@@ -349,7 +381,13 @@ Read-only enrichment (always part of Commit 1):
    at least three distinct days are relabelled `At home - <city>` (when morning
    and evening visits also recur) or `Frequent spot - <city>`; this only upgrades
    weak time-of-day fallbacks, never OSM-category or strong visual evidence.
-7. Optional local visual analysis → activity candidates + dHash.
+7. Optional local visual analysis → activity candidates + dHash + scene signature.
+8. Archive-label learning (`[archive_learning]`): sample a few representative
+   files per archive folder, store their scene signatures in
+   `state_dir/archive-labels.json`, and vote for a folder label when a new cluster
+   resembles that folder. Generic app-generated folder names are ignored. Labels
+   learned this way use `ValueSource::ArchiveLabel` and include vote/similarity
+   evidence in the plan.
 
 Write-back (opt-in, Commit 2 only, `metadata.write_back = true`):
 
@@ -420,7 +458,7 @@ symlink escapes.
 | Video metadata | hand-rolled `mvhd` + `mp4parse` boxes | `ffprobe` | Pure Rust reads MP4/MOV container time, duration, dimensions/codecs; fragmented/odd containers and frame-level analysis need FFmpeg. Feature-gated fallback. |
 | Video thumbnails / perceptual hash | none by default | FFmpeg frame sampling | Avoid a mandatory multi-hundred-MB dependency; surface "perceptual dedupe unavailable for video" in the GUI. |
 | Image decode / dHash | `image` + in-house dHash | `img_hash` | No extra native libs; decode cost bounded by 64×64 resize. |
-| Inference | local CPU heuristics | `ort` ONNX with CUDA/TensorRT/DirectML; remote GPU worker | Default must run CPU-only with no model download. Traits and config make a GPU worker a drop-in. |
+| Inference | local CPU heuristics + optional `tract` ONNX | local GPU providers / remote GPU worker | Default must run CPU-only with no model download. ONNX is opt-in and CPU-only; remote worker is the GPU path. |
 | HTTP/TLS | `axum` + `reqwest` `rustls` | OpenSSL | No system OpenSSL requirement. |
 | Geo | Nominatim HTTP (enabled in example/Docker) | local GeoNames/SQLite | Offline reverse geocoding is a large data dependency; disable `geocoding.enabled` for fully offline runs. Responses are cached. |
 | DB | JSON files + atomic rename | SQLite | Single-process planner/executor does not need relational queries or concurrent writers; JSON is inspectable and portable. Revisit only for multi-user concurrency. |

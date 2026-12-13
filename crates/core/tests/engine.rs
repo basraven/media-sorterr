@@ -73,8 +73,57 @@ impl InferenceBackend for FakeInference {
                 perceptual_hash: Some("0000000000000000".into()),
                 labels: vec![],
                 features: None,
+                signature: Vec::new(),
+                embedding: Vec::new(),
                 confidence: 0.4,
                 error: None,
+            })
+            .collect())
+    }
+}
+
+/// Returns a deliberately different semantic embedding for filenames containing
+/// `_b`. Used to prove the planner forwards ONNX/remote embeddings into clustering.
+struct SemanticInference;
+
+#[async_trait]
+impl InferenceBackend for SemanticInference {
+    fn name(&self) -> &'static str {
+        "semantic-fake"
+    }
+
+    fn device(&self) -> media_sorterr_core::config::InferenceDevice {
+        media_sorterr_core::config::InferenceDevice::Cpu
+    }
+
+    fn supports_embeddings(&self) -> bool {
+        true
+    }
+
+    async fn analyze(&self, inputs: &[VisualInput]) -> anyhow::Result<Vec<VisualResult>> {
+        Ok(inputs
+            .iter()
+            .map(|input| {
+                let filename = input
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let embedding = if filename.contains("_b") {
+                    vec![0.0, 1.0]
+                } else {
+                    vec![1.0, 0.0]
+                };
+                VisualResult {
+                    id: input.id.clone(),
+                    perceptual_hash: None,
+                    labels: vec![],
+                    features: None,
+                    signature: Vec::new(),
+                    embedding,
+                    confidence: 0.4,
+                    error: None,
+                }
             })
             .collect())
     }
@@ -90,6 +139,45 @@ impl Geocoder for FakeGeocoder {
 
     async fn reverse(&self, _point: &GeoPoint) -> anyhow::Result<Option<Place>> {
         Ok(None)
+    }
+}
+
+/// Returns a deliberately different scene signature for filenames containing
+/// `_b`. Used to prove the planner actually forwards signatures into clustering.
+struct SignatureInference;
+
+#[async_trait]
+impl InferenceBackend for SignatureInference {
+    fn name(&self) -> &'static str {
+        "signature-fake"
+    }
+
+    fn device(&self) -> media_sorterr_core::config::InferenceDevice {
+        media_sorterr_core::config::InferenceDevice::Cpu
+    }
+
+    async fn analyze(&self, inputs: &[VisualInput]) -> anyhow::Result<Vec<VisualResult>> {
+        Ok(inputs
+            .iter()
+            .map(|input| {
+                let filename = input
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let value = if filename.contains("_b") { 0.5 } else { 0.0 };
+                VisualResult {
+                    id: input.id.clone(),
+                    perceptual_hash: None,
+                    labels: vec![],
+                    features: None,
+                    signature: vec![value; 48],
+                    embedding: Vec::new(),
+                    confidence: 0.4,
+                    error: None,
+                }
+            })
+            .collect())
     }
 }
 
@@ -119,6 +207,26 @@ fn engine(config: &Config) -> Engine {
         config.clone(),
         Arc::new(FakeProbe),
         Arc::new(FakeInference),
+        Arc::new(FakeGeocoder),
+    )
+    .unwrap()
+}
+
+fn signature_engine(config: &Config) -> Engine {
+    Engine::new(
+        config.clone(),
+        Arc::new(FakeProbe),
+        Arc::new(SignatureInference),
+        Arc::new(FakeGeocoder),
+    )
+    .unwrap()
+}
+
+fn semantic_engine(config: &Config) -> Engine {
+    Engine::new(
+        config.clone(),
+        Arc::new(FakeProbe),
+        Arc::new(SemanticInference),
         Arc::new(FakeGeocoder),
     )
     .unwrap()
@@ -226,6 +334,72 @@ async fn cancelled_execution_keeps_partial_ledger() {
         rolled_back.status,
         LedgerStatus::RolledBack | LedgerStatus::PartiallyRolledBack
     ));
+}
+
+#[tokio::test]
+async fn visual_signature_splits_an_event_and_records_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = test_config(dir.path());
+    std::fs::create_dir_all(&config.paths.landing_zone).unwrap();
+    config.inference.visual_analysis = true;
+    config.clustering.event_gap_minutes = 60.0;
+    config.clustering.visual_grouping = true;
+    config.clustering.visual_split_threshold = 0.05;
+    config.clustering.visual_min_gap_seconds = 0;
+    write(
+        &config.paths.landing_zone.join("20260625_090000_a.jpg"),
+        b"first scene",
+    );
+    write(
+        &config.paths.landing_zone.join("20260625_090600_b.jpg"),
+        b"second scene",
+    );
+
+    let engine = signature_engine(&config);
+    let plan = engine.analyze(|_| {}).await.unwrap();
+    assert_eq!(plan.summary.clusters, 2, "visual change should split");
+    let note = plan
+        .clusters
+        .iter()
+        .find_map(|cluster| cluster.grouping_note.as_deref())
+        .unwrap_or_default();
+    assert!(
+        note.contains("visual scene change"),
+        "missing grouping evidence: {note}"
+    );
+}
+
+#[tokio::test]
+async fn semantic_embedding_splits_an_event_and_records_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = test_config(dir.path());
+    std::fs::create_dir_all(&config.paths.landing_zone).unwrap();
+    config.inference.visual_analysis = true;
+    config.clustering.event_gap_minutes = 60.0;
+    config.clustering.visual_grouping = true;
+    config.clustering.semantic_split_threshold = 0.25;
+    config.clustering.visual_min_gap_seconds = 0;
+    write(
+        &config.paths.landing_zone.join("20260625_090000_a.jpg"),
+        b"first semantic scene",
+    );
+    write(
+        &config.paths.landing_zone.join("20260625_090600_b.jpg"),
+        b"second semantic scene",
+    );
+
+    let engine = semantic_engine(&config);
+    let plan = engine.analyze(|_| {}).await.unwrap();
+    assert_eq!(plan.summary.clusters, 2, "semantic change should split");
+    let note = plan
+        .clusters
+        .iter()
+        .find_map(|cluster| cluster.grouping_note.as_deref())
+        .unwrap_or_default();
+    assert!(
+        note.contains("semantic scene change"),
+        "missing semantic grouping evidence: {note}"
+    );
 }
 
 #[tokio::test]

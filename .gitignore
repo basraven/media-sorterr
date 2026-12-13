@@ -8,6 +8,12 @@
 .DS_Store
 media-sorterr.toml
 
+# Local ONNX models are large user-managed assets; the embedded CLIP encoder is
+# the exception and must stay tracked.
+*.onnx
+*.onnx.data
+!crates/media/assets/clip_vit_b32_vision_int8.onnx
+
 # Beads / Dolt files (added by bd init)
 .dolt/
 *.db

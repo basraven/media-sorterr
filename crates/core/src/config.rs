@@ -19,6 +19,7 @@ pub struct Config {
     pub paths: PathsConfig,
     pub scan: ScanConfig,
     pub clustering: ClusteringConfig,
+    pub archive_learning: ArchiveLearningConfig,
     pub folders: FolderConfig,
     pub transfer: TransferConfig,
     pub dedupe: DedupeConfig,
@@ -111,6 +112,79 @@ impl Config {
         }
         if self.clustering.gap_hours <= 0.0 || !self.clustering.gap_hours.is_finite() {
             bail!("clustering.gap_hours must be a positive finite number");
+        }
+        if self.clustering.event_gap_minutes <= 0.0
+            || !self.clustering.event_gap_minutes.is_finite()
+        {
+            bail!("clustering.event_gap_minutes must be a positive finite number");
+        }
+        if self.clustering.event_gap_minutes > self.clustering.gap_hours * 60.0 {
+            bail!("clustering.event_gap_minutes must not exceed clustering.gap_hours");
+        }
+        if !(0.0..=1.0).contains(&self.clustering.visual_split_threshold) {
+            bail!("clustering.visual_split_threshold must be between 0 and 1");
+        }
+        if !(0.0..=1.0).contains(&self.clustering.visual_bridge_threshold) {
+            bail!("clustering.visual_bridge_threshold must be between 0 and 1");
+        }
+        if self.clustering.visual_bridge_threshold > self.clustering.visual_split_threshold {
+            bail!(
+                "clustering.visual_bridge_threshold must not exceed \
+                 clustering.visual_split_threshold"
+            );
+        }
+        if !(0.0..=2.0).contains(&self.clustering.semantic_split_threshold) {
+            bail!("clustering.semantic_split_threshold must be between 0 and 2");
+        }
+        if !(0.0..=2.0).contains(&self.clustering.semantic_bridge_threshold) {
+            bail!("clustering.semantic_bridge_threshold must be between 0 and 2");
+        }
+        if self.clustering.semantic_bridge_threshold > self.clustering.semantic_split_threshold {
+            bail!(
+                "clustering.semantic_bridge_threshold must not exceed \
+                 clustering.semantic_split_threshold"
+            );
+        }
+        if self.clustering.visual_min_gap_seconds < 0 {
+            bail!("clustering.visual_min_gap_seconds must be >= 0");
+        }
+        if self.inference.video_frames > 10 {
+            bail!("inference.video_frames must be <= 10");
+        }
+        if self.inference.onnx_std.contains(&0.0) {
+            bail!("inference.onnx_std must not contain zero");
+        }
+        if self.inference.onnx_top_k == 0 || self.inference.onnx_top_k > 20 {
+            bail!("inference.onnx_top_k must be between 1 and 20");
+        }
+        if self.inference.onnx_resize_shortest > 4096 {
+            bail!("inference.onnx_resize_shortest must be <= 4096");
+        }
+        if !(0.0..=1.0).contains(&self.inference.semantic_min_similarity) {
+            bail!("inference.semantic_min_similarity must be between 0 and 1");
+        }
+        if self.inference.semantic_logit_scale <= 0.0
+            || !self.inference.semantic_logit_scale.is_finite()
+        {
+            bail!("inference.semantic_logit_scale must be a positive finite number");
+        }
+        if self.inference.onnx_output_size == 0 || self.inference.onnx_output_size > 100_000 {
+            bail!("inference.onnx_output_size must be between 1 and 100000");
+        }
+        if self.archive_learning.max_samples_per_folder > 20 {
+            bail!("archive_learning.max_samples_per_folder must be <= 20");
+        }
+        if self.archive_learning.max_index_per_run > 10_000 {
+            bail!("archive_learning.max_index_per_run must be <= 10000");
+        }
+        if !(0.0..=1.0).contains(&self.archive_learning.min_similarity) {
+            bail!("archive_learning.min_similarity must be between 0 and 1");
+        }
+        if !(0.0..=1.0).contains(&self.archive_learning.min_embedding_similarity) {
+            bail!("archive_learning.min_embedding_similarity must be between 0 and 1");
+        }
+        if !(0.0..=1.0).contains(&self.archive_learning.min_coverage) {
+            bail!("archive_learning.min_coverage must be between 0 and 1");
         }
         if !(0.0..=1.0).contains(&self.clustering.low_confidence_threshold) {
             bail!("clustering.low_confidence_threshold must be between 0 and 1");
@@ -243,6 +317,7 @@ pub struct EditableSettings {
     pub paths: EditablePaths,
     pub scan: ScanConfig,
     pub clustering: ClusteringConfig,
+    pub archive_learning: ArchiveLearningConfig,
     pub folders: FolderConfig,
     pub transfer: TransferConfig,
     pub dedupe: DedupeConfig,
@@ -288,6 +363,7 @@ impl EditableSettings {
             },
             scan: config.scan.clone(),
             clustering: config.clustering.clone(),
+            archive_learning: config.archive_learning.clone(),
             folders: config.folders.clone(),
             transfer: config.transfer.clone(),
             dedupe: config.dedupe.clone(),
@@ -308,6 +384,7 @@ impl EditableSettings {
         config.paths.create_archive_root = self.paths.create_archive_root;
         config.scan = self.scan.clone();
         config.clustering = self.clustering.clone();
+        config.archive_learning = self.archive_learning.clone();
         config.folders = self.folders.clone();
         config.transfer = self.transfer.clone();
         config.dedupe = self.dedupe.clone();
@@ -443,6 +520,22 @@ impl Default for ScanConfig {
 pub struct ClusteringConfig {
     pub gap_hours: f64,
     pub spatial_split_km: f64,
+    /// Within the `gap_hours` session cap, start a new event after this many
+    /// minutes unless the scene signature is almost unchanged.
+    pub event_gap_minutes: f64,
+    /// Use visual scene signatures to split/keep events inside a time window.
+    pub visual_grouping: bool,
+    /// Signature distance (0..1) above which a new scene starts.
+    pub visual_split_threshold: f32,
+    /// Do not split on visual changes inside this many seconds (burst safety).
+    pub visual_min_gap_seconds: i64,
+    /// Signature distance below which a longer time gap may stay in one event.
+    /// Set 0 to disable bridging.
+    pub visual_bridge_threshold: f32,
+    /// Cosine distance for semantic embeddings (0..2). Used when both members
+    /// have an embedding from an ONNX/remote model.
+    pub semantic_split_threshold: f32,
+    pub semantic_bridge_threshold: f32,
     pub extrapolate_time: bool,
     pub extrapolate_gps: bool,
     pub extrapolate_device: bool,
@@ -461,6 +554,13 @@ impl Default for ClusteringConfig {
         Self {
             gap_hours: 6.0,
             spatial_split_km: 100.0,
+            event_gap_minutes: 30.0,
+            visual_grouping: true,
+            visual_split_threshold: 0.05,
+            visual_min_gap_seconds: 300,
+            visual_bridge_threshold: 0.025,
+            semantic_split_threshold: 0.25,
+            semantic_bridge_threshold: 0.10,
             extrapolate_time: true,
             extrapolate_gps: true,
             extrapolate_device: true,
@@ -469,6 +569,48 @@ impl Default for ClusteringConfig {
             activity_confidence_threshold: 0.55,
             min_cluster_size_for_confidence: 3,
             default_utc_offset_minutes: None,
+        }
+    }
+}
+
+/// Learn event labels from folder names already present in the archive. This
+/// uses the same scene signature as grouping, so it requires visual analysis to
+/// be enabled. It is deliberately bounded: only a few representative files per
+/// folder are indexed per run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArchiveLearningConfig {
+    pub enabled: bool,
+    pub max_samples_per_folder: usize,
+    pub max_index_per_run: usize,
+    /// Minimum scene similarity (0..1) for an archive sample to vote.
+    pub min_similarity: f32,
+    /// Minimum cosine similarity for semantic embedding samples. Semantic
+    /// embeddings are preferred over scene signatures when both sides have one.
+    pub min_embedding_similarity: f32,
+    /// Allow scene-signature matching when semantic embeddings are unavailable.
+    /// Off by default because coarse signatures can confuse similar-looking scenes.
+    pub allow_scene_signature_fallback: bool,
+    pub min_votes: usize,
+    /// Fraction of a group that must match before a label is suggested.
+    pub min_coverage: f32,
+    /// Allow archive labels to replace a geocoded activity label. Off by default
+    /// so a strong OSM category (restaurant, museum) is not overridden.
+    pub override_geocoded: bool,
+}
+
+impl Default for ArchiveLearningConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_samples_per_folder: 3,
+            max_index_per_run: 300,
+            min_similarity: 0.92,
+            min_embedding_similarity: 0.70,
+            allow_scene_signature_fallback: false,
+            min_votes: 2,
+            min_coverage: 0.5,
+            override_geocoded: false,
         }
     }
 }
@@ -613,21 +755,49 @@ pub struct InferenceConfig {
     pub backend: InferenceBackendKind,
     pub device: InferenceDevice,
     pub visual_analysis: bool,
+    /// Frames sampled from each video with ffmpeg. 0 disables video content
+    /// analysis and keeps the pure metadata path.
+    pub video_frames: usize,
     pub max_image_pixels: u64,
     pub onnx_model_path: String,
+    pub onnx_labels_path: String,
+    /// Optional zero-shot prompt embedding file (prompt + L2-normalized vector).
+    pub semantic_prompts_path: String,
+    pub onnx_mean: [f32; 3],
+    pub onnx_std: [f32; 3],
+    /// Shortest-edge resize before center crop. 0 uses the model input size.
+    pub onnx_resize_shortest: u32,
+    pub onnx_top_k: usize,
+    /// Minimum cosine similarity for a zero-shot prompt to become a label.
+    pub semantic_min_similarity: f32,
+    /// CLIP-style logit scale for prompt ranking (100 for ViT-B/32).
+    pub semantic_logit_scale: f32,
+    /// Fallback output size for models with dynamic output shapes (CLIP = 512).
+    pub onnx_output_size: usize,
     pub remote_url: String,
     pub remote_api_key_env: String,
     pub remote_timeout_secs: u64,
 }
 
+#[allow(clippy::excessive_precision)]
 impl Default for InferenceConfig {
     fn default() -> Self {
         Self {
             backend: InferenceBackendKind::Local,
             device: InferenceDevice::Auto,
             visual_analysis: true,
+            video_frames: 0,
             max_image_pixels: 80_000_000,
             onnx_model_path: String::new(),
+            onnx_labels_path: String::new(),
+            semantic_prompts_path: String::new(),
+            onnx_mean: [0.481_454_66, 0.457_827_5, 0.408_210_73],
+            onnx_std: [0.268_629_54, 0.261_302_58, 0.275_777_11],
+            onnx_resize_shortest: 224,
+            onnx_top_k: 5,
+            semantic_min_similarity: 0.22,
+            semantic_logit_scale: 100.0,
+            onnx_output_size: 512,
             remote_url: String::new(),
             remote_api_key_env: "MEDIA_SORTER_WORKER_TOKEN".into(),
             remote_timeout_secs: 60,
@@ -640,6 +810,7 @@ impl Default for InferenceConfig {
 pub enum InferenceBackendKind {
     #[default]
     Local,
+    Onnx,
     Remote,
 }
 
