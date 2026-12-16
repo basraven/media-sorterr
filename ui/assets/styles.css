@@ -2972,7 +2972,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, .nav-item:focus
 }
 
 /* Auto-expanding folder tree */
-.planned-tree-panel .tree { transition: max-height .18s ease; scrollbar-width: thin; }
+.planned-tree-panel .tree { scrollbar-width: thin; }
 .tree-expand-btn {
   margin-left: auto;
   padding: .16rem .42rem;

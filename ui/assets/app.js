@@ -2214,6 +2214,7 @@ function setupPlannedTreeAutoExpand() {
   if (meta) meta.append(btn);
 
   let current = base;
+  let growLockedUntil = 0;
   const applyHeight = (next) => {
     current = Math.max(base, Math.min(next, fullHeight));
     tree.style.maxHeight = `${current}px`;
@@ -2223,7 +2224,8 @@ function setupPlannedTreeAutoExpand() {
     btn.setAttribute("aria-expanded", expanded ? "true" : "false");
   };
   const growStep = () => {
-    if (current >= fullHeight - 2) return false;
+    if (current >= fullHeight - 2 || performance.now() < growLockedUntil) return false;
+    growLockedUntil = performance.now() + 240;
     applyHeight(current + (window.innerWidth <= 760 ? 160 : 220));
     return true;
   };
@@ -2240,20 +2242,11 @@ function setupPlannedTreeAutoExpand() {
   tree.addEventListener("wheel", (event) => {
     if (event.deltaY <= 0) return;
     const atBottom = tree.scrollTop + tree.clientHeight >= tree.scrollHeight - 6;
-    if (atBottom && current < fullHeight - 2 && growStep()) {
+    if (atBottom && current < fullHeight - 2) {
       event.preventDefault();
+      growStep();
     }
   }, { passive: false });
-
-  let scrollRaf = 0;
-  tree.addEventListener("scroll", () => {
-    if (scrollRaf) return;
-    scrollRaf = requestAnimationFrame(() => {
-      scrollRaf = 0;
-      const atBottom = tree.scrollTop + tree.clientHeight >= tree.scrollHeight - 4;
-      if (atBottom && current < fullHeight - 2) growStep();
-    });
-  });
 }
 
 function relativeTarget(path) {
