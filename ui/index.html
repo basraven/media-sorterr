@@ -10,79 +10,61 @@
 </head>
 <body>
   <div id="app" class="app">
-    <div id="drawer-backdrop" class="drawer-backdrop"></div>
-
-    <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
-      <div class="brand">
-        <div class="brand-mark">MS</div>
-        <div class="brand-copy">
-          <h1>media-sorterr</h1>
-          <p>Media operations console</p>
-        </div>
-        <button id="sidebar-close" class="icon-btn mobile-only" aria-label="Close navigation">✕</button>
-      </div>
-
-      <nav class="nav" aria-label="Sections">
-        <button class="nav-item" data-view="overview"><span class="nav-icon">◫</span><span>Overview</span></button>
-        <button class="nav-item" data-view="review"><span class="nav-icon">☑</span><span>Review</span><span id="nav-review-badge" class="nav-badge hidden"></span></button>
-        <button class="nav-item" data-view="jobs"><span class="nav-icon">◷</span><span>Jobs</span><span id="nav-jobs-badge" class="nav-badge hidden"></span></button>
-        <button class="nav-item" data-view="history"><span class="nav-icon">▤</span><span>History</span><span id="nav-history-badge" class="nav-badge hidden"></span></button>
-        <button class="nav-item" data-view="system"><span class="nav-icon">⚙</span><span>Settings</span></button>
-      </nav>
-
-      <div class="sidebar-section plans-section">
-        <div class="sidebar-heading">
-          <span>Plans</span>
-          <span id="plan-count" class="muted small">0</span>
-        </div>
-        <div id="plan-list" class="plan-list"></div>
-      </div>
-
-      <div class="sidebar-footer">
-        <div class="health-line">
-          <span id="health-dot" class="status-dot"></span>
-          <div>
-            <div id="health-text" class="small">connecting…</div>
-            <div id="health-meta" class="muted tiny"></div>
-          </div>
-        </div>
-        <button class="btn ghost tiny full" id="sidebar-system">Open settings</button>
-      </div>
-    </aside>
-
     <div class="main">
       <header class="topbar">
-        <button id="menu-toggle" class="icon-btn menu-toggle" aria-label="Toggle navigation" aria-expanded="true" title="Toggle navigation (Ctrl+B)">
-          <span class="hamburger" aria-hidden="true"><span></span><span></span><span></span></span>
-        </button>
+        <div class="topbar-brand">
+          <div class="brand-mark">MS</div>
+          <div class="brand-copy">
+            <h1>media-sorterr</h1>
+            <p>Media operations console</p>
+          </div>
+        </div>
 
         <div class="topbar-title">
-          <div class="crumbs"><span id="crumb-root">media-sorterr</span><span class="crumb-sep">/</span><span id="crumb-current">Overview</span></div>
-          <h2 id="view-title">Overview</h2>
+          <div class="crumbs"><span id="crumb-root">media-sorterr</span><span class="crumb-sep">/</span><span id="crumb-current">Runs</span></div>
+          <h2 id="view-title">Runs</h2>
         </div>
 
         <div class="topbar-search">
           <span class="search-icon" id="search-icon">⌕</span>
-          <input id="global-search" type="search" autocomplete="off" spellcheck="false" placeholder="Search plans, items, paths, jobs…">
+          <input id="global-search" type="search" autocomplete="off" spellcheck="false" placeholder="Search runs, plans, items, paths…">
           <kbd>/</kbd>
         </div>
 
         <div class="topbar-actions">
-          <button id="analyze-landing" class="btn primary" title="Analyze landing zone">Analyze</button>
-          <button id="analyze-archive" class="btn secondary">Scan archive</button>
+          <button id="options-button" class="btn secondary options-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="options-menu">
+            <span id="options-icon"></span><span>Options</span><span class="options-caret" aria-hidden="true">▾</span>
+          </button>
           <button id="command-open" class="btn ghost icon-only" title="Command palette (Ctrl+K)" aria-label="Open command palette">⌘</button>
           <button id="refresh" class="btn ghost icon-only" title="Refresh data" aria-label="Refresh data">⟳</button>
+        </div>
+
+        <div id="options-menu" class="options-menu hidden" role="menu" aria-label="Options">
+          <nav class="nav" aria-label="Sections">
+            <button class="nav-item" type="button" role="menuitem" data-view="runs"><span class="nav-icon">◫</span><span>Runs</span><span id="nav-runs-badge" class="nav-badge hidden"></span></button>
+            <button class="nav-item" type="button" role="menuitem" data-view="settings"><span class="nav-icon">⚙</span><span>Settings</span></button>
+          </nav>
+          <div class="options-menu-sep"></div>
+          <div class="options-actions">
+            <button class="options-action" type="button" id="options-analyze-landing"><span class="nav-icon">＋</span><span>Analyze landing</span></button>
+            <button class="options-action" type="button" id="options-analyze-archive"><span class="nav-icon">⌕</span><span>Scan archive</span></button>
+          </div>
+          <div class="options-menu-sep"></div>
+          <div class="health-line options-health">
+            <span id="health-dot" class="status-dot"></span>
+            <div>
+              <div id="health-text" class="small">connecting…</div>
+              <div id="health-meta" class="muted tiny"></div>
+            </div>
+          </div>
         </div>
       </header>
 
       <div id="banner" class="banner hidden"></div>
 
       <main class="content">
-        <section id="view-overview" class="view hidden" aria-labelledby="view-title"></section>
-        <section id="view-review" class="view hidden"></section>
-        <section id="view-jobs" class="view hidden"></section>
-        <section id="view-history" class="view hidden"></section>
-        <section id="view-system" class="view hidden"></section>
+        <section id="view-runs" class="view hidden" aria-labelledby="view-title"></section>
+        <section id="view-settings" class="view hidden"></section>
       </main>
     </div>
   </div>
@@ -91,7 +73,7 @@
     <div class="command-box">
       <div class="command-input-wrap">
         <span id="command-symbol">⌘</span>
-        <input id="command-input" type="text" autocomplete="off" placeholder="Type a command or plan name…">
+        <input id="command-input" type="text" autocomplete="off" placeholder="Type a command or run name…">
         <kbd>esc</kbd>
       </div>
       <div id="command-list" class="command-list"></div>
@@ -109,6 +91,43 @@
     <div class="preview-box">
       <button id="preview-close" class="icon-btn preview-close" aria-label="Close preview">✕</button>
       <div id="preview-content"></div>
+    </div>
+  </div>
+
+  <div id="folder-picker" class="overlay folder-picker-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="folder-picker-title">
+    <div class="folder-modal">
+      <div class="folder-modal-head">
+        <div style="min-width:0">
+          <div class="folder-kicker">Choose folder</div>
+          <h3 id="folder-picker-title">Choose folder</h3>
+          <p id="folder-picker-reason" class="folder-reason"></p>
+        </div>
+        <button id="folder-picker-close" class="icon-btn" aria-label="Close folder picker">✕</button>
+      </div>
+      <div id="folder-picker-error" class="warning error hidden"></div>
+      <div class="folder-toolbar">
+        <button id="folder-up" class="btn tiny secondary" type="button" title="Parent folder">↑ Up</button>
+        <button id="folder-home" class="btn tiny secondary" type="button" title="Home folder">Home</button>
+        <div id="folder-crumbs" class="folder-crumbs" aria-label="Folder path"></div>
+      </div>
+      <div class="folder-path-row">
+        <div class="path-input-wrap folder-path-wrap">
+          <input id="folder-path-input" type="text" autocomplete="off" spellcheck="false" aria-label="Folder path" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="folder-path-suggestions">
+          <div id="folder-path-suggestions" class="path-suggestions hidden" role="listbox" aria-label="Folder suggestions"></div>
+        </div>
+        <button id="folder-go" class="btn tiny secondary" type="button">Go</button>
+      </div>
+      <div id="folder-list" class="folder-list" role="listbox" aria-label="Subfolders"></div>
+      <div class="folder-modal-footer">
+        <div class="folder-selected">
+          <span class="muted tiny">Selected folder</span>
+          <strong id="folder-selected-path" class="mono">—</strong>
+        </div>
+        <div class="row gap wrap">
+          <button id="folder-cancel" class="btn ghost" type="button">Cancel</button>
+          <button id="folder-choose" class="btn primary" type="button">Choose this folder</button>
+        </div>
+      </div>
     </div>
   </div>
 

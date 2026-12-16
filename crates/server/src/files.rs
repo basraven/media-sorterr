@@ -329,9 +329,146 @@ pub async fn browse(
     }))
 }
 
+#[derive(Debug, Deserialize, Default)]
+pub struct DirectoriesQuery {
+    #[serde(default)]
+    pub path: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DirectoryEntry {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DirectoriesResponse {
+    pub path: String,
+    pub parent: Option<String>,
+    pub home: String,
+    pub entries: Vec<DirectoryEntry>,
+}
+
+fn home_dir() -> PathBuf {
+    for key in ["HOME", "USERPROFILE"] {
+        if let Some(value) = std::env::var_os(key) {
+            if !value.is_empty() {
+                return PathBuf::from(value);
+            }
+        }
+    }
+    let drive = std::env::var_os("HOMEDRIVE");
+    let path = std::env::var_os("HOMEPATH");
+    if let (Some(mut combined), Some(rest)) = (drive, path) {
+        combined.push(rest);
+        if !combined.is_empty() {
+            return PathBuf::from(combined);
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn list_subdirectories(target: &Path, home: PathBuf) -> std::io::Result<DirectoriesResponse> {
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(target)? {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_dir() {
+            continue;
+        }
+        entries.push(DirectoryEntry {
+            name,
+            path: target.join(entry.file_name()),
+        });
+    }
+    entries.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    entries.truncate(500);
+    let parent = target
+        .parent()
+        .filter(|p| *p != target && !p.as_os_str().is_empty())
+        .map(|p| p.to_string_lossy().to_string());
+    Ok(DirectoriesResponse {
+        path: target.to_string_lossy().to_string(),
+        parent,
+        home: home.to_string_lossy().to_string(),
+        entries,
+    })
+}
+
+pub async fn directories(
+    Query(query): Query<DirectoriesQuery>,
+) -> Result<Json<DirectoriesResponse>, ApiError> {
+    let home = home_dir();
+    let requested = if query.path.trim().is_empty() {
+        home.clone()
+    } else {
+        PathBuf::from(&query.path)
+    };
+    let target = std::path::absolute(&requested)
+        .map_err(|err| ApiError::bad_request(format!("invalid folder path: {err}")))?;
+    let metadata = tokio::fs::metadata(&target).await.map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            ApiError::bad_request("folder does not exist")
+        } else {
+            ApiError::internal(format!("read folder {}: {err}", target.display()))
+        }
+    })?;
+    if !metadata.is_dir() {
+        return Err(ApiError::bad_request("path is not a folder"));
+    }
+    let list_target = target.clone();
+    let response = tokio::task::spawn_blocking(move || list_subdirectories(&list_target, home))
+        .await
+        .map_err(|err| ApiError::internal(format!("directory task: {err}")))?
+        .map_err(|err| ApiError::internal(format!("read directory: {err}")))?;
+    Ok(Json(response))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listing_subdirectories_skips_hidden_and_files() {
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::path::absolute(std::env::temp_dir().join(format!(
+            "media-sorterr-dirs-test-{}-{suffix}",
+            std::process::id()
+        )))
+        .unwrap();
+        std::fs::create_dir_all(base.join("beta")).unwrap();
+        std::fs::create_dir_all(base.join("Alpha")).unwrap();
+        std::fs::create_dir_all(base.join(".hidden")).unwrap();
+        std::fs::write(base.join("note.txt"), b"x").unwrap();
+
+        let response = list_subdirectories(&base, base.clone()).unwrap();
+        let names: Vec<_> = response.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["Alpha", "beta"]);
+        assert!(response.entries.iter().all(|e| e.path.is_absolute()));
+        assert_eq!(
+            response.parent,
+            base.parent().map(|p| p.to_string_lossy().to_string())
+        );
+        assert_eq!(response.home, base.to_string_lossy().to_string());
+
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn range_parsing() {

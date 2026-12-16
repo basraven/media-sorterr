@@ -25,8 +25,9 @@ media-sorterr --version
 
 You can start without one: `media-sorterr serve` uses `./landing` and `./archive`
 in the current directory and creates the landing zone on startup. Plans and caches
-go to a disposable per-archive folder under the OS temp directory. Choose real
-folders in **Settings** in the console, or create a config file first:
+go to a disposable per-archive folder under the OS temp directory. Change either
+folder in **Runs** or **Settings** in the console (both have a folder picker), or
+create a config file first:
 
 ```bash
 cp config/example.toml media-sorterr.toml
@@ -75,11 +76,12 @@ Logs go to stderr. Use `RUST_LOG=debug` for more detail and
 
 ## 4. Run your first batch
 
-1. **Analyze landing zone** (Overview or Review).
-   The job scans, reads metadata, groups files into events, and writes a draft
-   plan. Nothing is moved. Files that are still being copied are skipped until
-   they settle.
-2. Open **Review**. Check:
+1. Open **Runs** and press **Analyze landing**.
+   If the landing folder is empty, a folder picker opens so you can choose
+   another folder first. The job scans, reads metadata, groups files into events,
+   and writes a draft plan. Nothing is moved. Files that are still being copied
+   are skipped until they settle.
+2. Review the plan in **Runs**. Check:
    - event captions such as `Walk - Mariamunsterpad`;
    - low-confidence groups (orange);
    - duplicate and already-archived flags;
@@ -90,37 +92,51 @@ Logs go to stderr. Use `RUST_LOG=debug` for more detail and
    *Approve remaining* or individual decisions.
 4. **Execute approved**. Copy is the default; move is available per plan,
    cluster, or item. Every source is re-hashed before transfer.
-5. Open **History** to see per-item status. **Rollback** reverses the batch with
-   hash checks.
+5. Open **Runs** to see the current run and past runs with per-item status.
+   **Rollback** reverses the batch with hash checks.
+
+The interface models one current run plus past runs; parallel runs are not
+supported. The backend rejects a new analysis while a job is active or a plan is
+in draft, approved, or executing state.
 
 ## 5. Archive cleanup (optional)
 
-**Scan archive for duplicates** builds a draft plan from files already in the
-archive. Approving and executing it moves non-keeper copies into
-`<archive_root>/.media-sorterr/quarantine/<batch>/...`. Nothing is deleted, and
-the move is recorded and reversible. Inspect quarantine before deleting anything
-manually.
+In **Runs**, press **Scan archive**. If the archive folder is empty, a folder
+picker opens so you can choose another folder first. The scan builds a draft
+plan from files already in the archive. Approving and executing it moves
+non-keeper copies into `<archive_root>/.media-sorterr/quarantine/<batch>/...`.
+Nothing is deleted, and the move is recorded and reversible. Inspect quarantine
+before deleting anything manually.
 
 ## 6. Change settings
 
-Open **Settings** (`/#view=system`). Changes are validated, written to
-`<archive_root>/.media-sorterr/settings.toml`, and applied to the next scan or batch.
-Running jobs keep the settings they started with.
+Open **Settings** (`/#view=settings`). Basic fields such as folders and common
+behavior are visible immediately; tuning options live under **Advanced
+settings**. Both `paths.landing_zone` and `paths.archive_root` can be changed
+live — from the folder cards in **Runs** or in **Settings** — using the folder
+picker.
 
-Startup-only values remain read-only in the UI: `server.bind`,
-`paths.archive_root`, `paths.work_dir`, `auth`, and `logging`. Change those in TOML
-or environment variables and restart.
+Changes are validated, written to `<archive_root>/.media-sorterr/settings.toml`,
+and applied to the next scan or batch. Running jobs keep the settings they
+started with. When you change `paths.archive_root`, the saved override is
+written to both the previous and new archive's `.media-sorterr/settings.toml`
+(so a restart keeps the new path) and the engine is rebuilt; existing run
+records stay under the previous archive.
+
+Startup-only values remain read-only in the UI: `server.bind`, `paths.work_dir`,
+`auth`, and `logging`. Change those in TOML or environment variables and
+restart.
 
 See [CONFIGURATION.md](CONFIGURATION.md) for every option.
 
 ## 7. Cancel a run
 
-Open **Jobs**. Any queued or running job shows **Cancel run**. Cancellation is
-cooperative: the engine stops between files/stages.
+Open **Runs** and select the current run. Any active job shows **Cancel run**.
+Cancellation is cooperative: the engine stops between files/stages.
 
 - Cancelling an analysis discards the unfinished plan (nothing was written).
-- Cancelling an execution keeps the partial run record. Roll it back from
-  **History** if you want to undo the files that already moved.
+- Cancelling an execution keeps the partial run record. Open the past run in
+  **Runs** and roll it back if you want to undo the files that already moved.
 
 ## Authentication
 
@@ -177,9 +193,25 @@ Images are built for `linux/amd64` and `linux/arm64` on each release.
 
 ## Updating
 
-Download the new archive and replace the binary. Run records are schema-versioned;
-back up `<archive_root>/.media-sorterr/` before major upgrades. Plans and caches are
-disposable. There is no database to migrate.
+Run the built-in self-updater (Linux, macOS, and Windows):
+
+```bash
+media-sorterr update
+```
+
+It detects your OS and architecture, queries GitHub Releases, downloads the
+matching archive and `SHA256SUMS`, verifies the checksum, and replaces the
+running executable in place. It works regardless of install method (installer
+script, manual archive, or winget) and does not need a config file. Use
+`--check` to report whether a newer release is available without installing it,
+or `--force` to install the latest release even if the current version is up to
+date. Set `GITHUB_TOKEN` or `MEDIA_SORTER_GITHUB_TOKEN` for private releases or
+when the GitHub API is rate-limited.
+
+You can also download the new archive and replace the binary manually. Run
+records are schema-versioned; back up `<archive_root>/.media-sorterr/` before
+major upgrades. Plans and caches are disposable. There is no database to
+migrate.
 
 Upgrading from 0.1.x: `paths.state_dir` is no longer used. History and settings
 move into `<archive_root>/.media-sorterr/`; old state directories are ignored and

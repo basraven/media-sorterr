@@ -17,10 +17,16 @@ media-sorterr-server.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 clap.workspace = true
+flate2.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-serde_json.workspace = true
 
 [features]
 onnx = ["media-sorterr-media/onnx"]

@@ -128,9 +128,32 @@ After installing, `media-sorterr serve` starts the console at
 <http://127.0.0.1:8787>. With no `media-sorterr.toml` in the current directory it
 uses `./landing` and `./archive`, and creates the landing zone on startup. Plans
 and caches go to a disposable folder under the OS temp directory; run records and
-UI settings are written to `<archive>/.media-sorterr/`. Choose real folders in
-**Settings**, or copy the sample config and pass `--config` (see
+UI settings are written to `<archive>/.media-sorterr/`. Change either folder in
+**Runs** or **Settings** (both have a folder picker), or copy the sample config
+and pass `--config` (see
 [GETTING_STARTED.md](GETTING_STARTED.md#2-create-a-configuration)).
+
+## Updating
+
+```bash
+media-sorterr update
+```
+
+The built-in updater works on Linux, macOS, and Windows regardless of how the
+binary was installed (installer script, manual archive, or winget). It detects
+your OS and architecture, queries GitHub Releases, downloads the matching archive
+and `SHA256SUMS`, verifies the checksum, extracts the binary, and replaces the
+running executable in place. On Windows the old executable is renamed first. It
+does not need a config file.
+
+- `--check` reports whether a newer release is available without installing it.
+- `--force` installs the latest release even if the current version is already
+  up to date.
+
+For private releases or when the unauthenticated GitHub API is rate-limited, set
+`GITHUB_TOKEN` or `MEDIA_SORTER_GITHUB_TOKEN` in the environment. See
+[GETTING_STARTED.md](GETTING_STARTED.md#updating) for manual replacement and
+upgrade notes.
 
 ## Container
 
