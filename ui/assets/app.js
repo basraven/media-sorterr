@@ -2247,6 +2247,26 @@ function setupPlannedTreeAutoExpand() {
       growStep();
     }
   }, { passive: false });
+
+  let touchY = null;
+  tree.addEventListener("touchstart", (event) => {
+    touchY = event.touches[0]?.clientY ?? null;
+  }, { passive: true });
+  tree.addEventListener("touchmove", (event) => {
+    const y = event.touches[0]?.clientY;
+    if (touchY == null || y == null) return;
+    const draggingUp = y < touchY;
+    touchY = y;
+    if (!draggingUp) return;
+    const atBottom = tree.scrollTop + tree.clientHeight >= tree.scrollHeight - 6;
+    if (atBottom && current < fullHeight - 2) {
+      event.preventDefault();
+      growStep();
+    }
+  }, { passive: false });
+  const clearTouch = () => { touchY = null; };
+  tree.addEventListener("touchend", clearTouch, { passive: true });
+  tree.addEventListener("touchcancel", clearTouch, { passive: true });
 }
 
 function relativeTarget(path) {
