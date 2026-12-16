@@ -93,11 +93,19 @@ Loaded in this precedence order (last wins):
 
 1. compiled defaults,
 2. TOML file (`--config`, `MEDIA_SORTER_CONFIG`, or `./media-sorterr.toml`),
-3. environment variables prefixed `MEDIA_SORTER_` with `__` for nesting.
+3. environment variables prefixed `MEDIA_SORTER_` with `__` for nesting,
+4. `<archive_root>/.media-sorterr/settings.toml` saved by the web console.
 
 Examples: `MEDIA_SORTER_PATHS__LANDING_ZONE=/incoming`,
 `MEDIA_SORTER_TRANSFER__DEFAULT_MODE=copy`,
 `MEDIA_SORTER_AUTH__MODE=forward_auth`.
+
+The settings projection exposes live-editable fields, including both
+`paths.landing_zone` and `paths.archive_root`; only `server.bind`,
+`paths.work_dir`, `auth`, and `logging` remain startup-only. Saving a changed
+`paths.archive_root` writes the settings override under both the previous and
+new archive's `.media-sorterr/settings.toml` (so a restart still loads the new
+path) and rebuilds the engine.
 
 Secrets are **never** placed in TOML values directly. The schema refers to env var
 names (`token_env`, `client_secret_env`, `shared_secret_env`).
@@ -444,6 +452,8 @@ Write-back (opt-in, Commit 2 only, `metadata.write_back = true`):
 | `POST` | `/api/analyze-archive` | read-only archive dedup scan (draft quarantine plan) |
 | `GET` | `/api/settings` | editable settings projection + startup-only list |
 | `PUT` | `/api/settings` | validate, persist, rebuild engine, and live-apply settings |
+| `GET` | `/api/storage` | landing/archive folder existence and media presence (`landing_exists`, `landing_has_media`, `archive_exists`, `archive_has_media`) |
+| `GET` | `/api/directories?path=…` | folder-picker listing of `home`, `parent`, and subdirectories |
 | `GET` | `/api/whoami` | authenticated identity/groups for the admin console |
 | `GET` | `/api/jobs`, `/api/jobs/:id` | progress polling |
 | `POST` | `/api/jobs/:id/cancel` | request cooperative cancellation (analysis, execution, rollback) |
@@ -459,6 +469,13 @@ Write-back (opt-in, Commit 2 only, `metadata.write_back = true`):
 | `GET` | `/api/preview?path=…` | root-confined media preview (range-capable) |
 | `GET` | `/api/thumbnail?path=…&w=…` | cached, root-confined JPEG thumbnail |
 | `GET` | `/api/browse?root=landing\|archive&path=…` | root-confined tree |
+
+Only one run is active at a time. `POST /api/analyze` and
+`POST /api/analyze-archive` return `409 Conflict` while a job is active or a plan
+is in `draft`, `approved`, or `executing` state, and when the target landing or
+archive folder is empty or contains no supported media. `GET /api/storage`
+reports folder existence and media presence so the console can open the folder
+picker when a folder is empty.
 
 Every mutating endpoint is protected by the configured auth mode. Preview/browse
 canonicalize paths and reject anything outside the configured roots, including
@@ -496,3 +513,6 @@ directories are expected to be mounted by the host/container runtime.
   block commit 1 or 2.
 * Jobs are in-process; a restart loses progress display. Run records live with the
   archive; draft plans survive until the disposable work directory is cleaned.
+* Only one run is active at a time: analysis requests are rejected with
+  `409 Conflict` while a job is active or a plan is in `draft`, `approved`, or
+  `executing` state.

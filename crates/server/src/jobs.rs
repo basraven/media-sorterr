@@ -160,6 +160,15 @@ impl JobManager {
             .cloned()
     }
 
+    /// True while any tracked job is queued or running.
+    pub fn has_active(&self) -> bool {
+        self.jobs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(|job| !job.status.is_terminal())
+    }
+
     pub fn running(&self, id: &str) {
         self.update(id, |job| {
             job.status = JobStatus::Running;

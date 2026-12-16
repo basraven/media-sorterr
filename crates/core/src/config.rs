@@ -61,6 +61,13 @@ impl Config {
         Ok(config)
     }
 
+    /// Load defaults, config file, environment, and the Web GUI settings
+    /// override without running [`Config::validate`]. The CLI uses this to
+    /// prompt interactively for missing folders instead of failing immediately.
+    pub fn load_unvalidated(explicit_path: Option<&Path>) -> anyhow::Result<Self> {
+        Self::load_raw(explicit_path)
+    }
+
     /// Create `paths.landing_zone` when it is missing. `serve` calls this on
     /// startup and the settings API calls it before validating a new path.
     pub fn ensure_landing_zone(&self) -> anyhow::Result<()> {
@@ -76,6 +83,47 @@ impl Config {
         })?;
         tracing::info!(path = %landing.display(), "created landing zone");
         Ok(())
+    }
+
+    /// Create `paths.archive_root` when it is missing and
+    /// `paths.create_archive_root` is true. When automatic creation is disabled,
+    /// the folder must already exist.
+    pub fn ensure_archive_root(&self) -> anyhow::Result<()> {
+        let archive = &self.paths.archive_root;
+        if archive.as_os_str().is_empty() {
+            return Ok(());
+        }
+        if archive.is_dir() {
+            return Ok(());
+        }
+        if archive.exists() {
+            bail!(
+                "paths.archive_root exists but is not a directory: {}",
+                archive.display()
+            );
+        }
+        if !self.paths.create_archive_root {
+            bail!(
+                "paths.archive_root does not exist or is not a directory: {} (create it, or \
+                 enable paths.create_archive_root)",
+                archive.display()
+            );
+        }
+        std::fs::create_dir_all(archive).with_context(|| {
+            format!(
+                "create archive root {} (set paths.archive_root to an existing folder, or create it)",
+                archive.display()
+            )
+        })?;
+        tracing::info!(path = %archive.display(), "created archive root");
+        Ok(())
+    }
+
+    /// Ensure both configured storage roots exist (respecting
+    /// `paths.create_archive_root`).
+    pub fn ensure_paths(&self) -> anyhow::Result<()> {
+        self.ensure_landing_zone()?;
+        self.ensure_archive_root()
     }
 
     /// Disposable working area for plans and caches. `paths.work_dir` overrides
@@ -371,8 +419,9 @@ impl Config {
 }
 
 /// Editable subset persisted by the Web GUI at
-/// `<archive>/.media-sorterr/settings.toml`. It deliberately excludes server
-/// bind, archive_root, work_dir, auth, and logging, which are
+/// `<archive>/.media-sorterr/settings.toml`. Both storage roots
+/// (`paths.landing_zone` and `paths.archive_root`) are editable; it deliberately
+/// excludes server bind, work_dir, auth, and logging, which are
 /// startup/security-managed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -396,6 +445,7 @@ pub struct EditableSettings {
 #[serde(default)]
 pub struct EditablePaths {
     pub landing_zone: PathBuf,
+    pub archive_root: PathBuf,
     pub create_archive_root: bool,
 }
 
@@ -404,6 +454,7 @@ impl Default for EditablePaths {
         let paths = PathsConfig::default();
         Self {
             landing_zone: paths.landing_zone,
+            archive_root: paths.archive_root,
             create_archive_root: paths.create_archive_root,
         }
     }
@@ -420,6 +471,7 @@ impl EditableSettings {
         Self {
             paths: EditablePaths {
                 landing_zone: config.paths.landing_zone.clone(),
+                archive_root: config.paths.archive_root.clone(),
                 create_archive_root: config.paths.create_archive_root,
             },
             scan: config.scan.clone(),
@@ -438,10 +490,11 @@ impl EditableSettings {
     }
 
     /// Apply editable sections onto a base config while preserving startup-only
-    /// settings such as archive_root, work_dir, bind address, auth, and logging.
+    /// settings such as work_dir, bind address, auth, and logging.
     pub fn apply_to(&self, base: &Config) -> Config {
         let mut config = base.clone();
         config.paths.landing_zone = self.paths.landing_zone.clone();
+        config.paths.archive_root = self.paths.archive_root.clone();
         config.paths.create_archive_root = self.paths.create_archive_root;
         config.scan = self.scan.clone();
         config.clustering = self.clustering.clone();
@@ -1204,6 +1257,76 @@ mod tests {
             applied.paths.landing_zone,
             PathBuf::from("/tmp/landing-settings-test")
         );
+        assert_eq!(
+            applied.paths.archive_root,
+            PathBuf::from("/tmp/archive-settings-test")
+        );
+    }
+
+    #[test]
+    fn editable_archive_root_roundtrips_and_overrides_base() {
+        let mut config = Config::default();
+        config.paths.archive_root = PathBuf::from("/tmp/archive-root-editable");
+        let settings = EditableSettings::from_config(&config);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        settings.save(&path).unwrap();
+        let loaded = EditableSettings::load(&path).unwrap();
+        let mut base = Config::default();
+        base.paths.work_dir = Some(PathBuf::from("/tmp/work-startup-only"));
+        let applied = loaded.apply_to(&base);
+        assert_eq!(
+            applied.paths.archive_root,
+            PathBuf::from("/tmp/archive-root-editable")
+        );
+        assert_eq!(
+            applied.paths.work_dir,
+            Some(PathBuf::from("/tmp/work-startup-only"))
+        );
+    }
+
+    #[test]
+    fn load_unvalidated_skips_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("media-sorterr.toml");
+        let landing = dir.path().join("missing-landing");
+        let archive = dir.path().join("missing-archive");
+        std::fs::write(
+            &config_path,
+            format!(
+                "[paths]\nlanding_zone = {:?}\narchive_root = {:?}\nwork_dir = {:?}\n",
+                landing.display().to_string(),
+                archive.display().to_string(),
+                dir.path().join("work").display().to_string(),
+            ),
+        )
+        .unwrap();
+
+        assert!(Config::load(Some(&config_path)).is_err());
+        let loaded = Config::load_unvalidated(Some(&config_path)).unwrap();
+        assert_eq!(loaded.paths.landing_zone, landing);
+        assert_eq!(loaded.paths.archive_root, archive);
+        assert!(loaded.validate().is_err());
+    }
+
+    #[test]
+    fn ensure_archive_root_respects_create_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.paths.landing_zone = dir.path().join("landing");
+        config.paths.archive_root = dir.path().join("archive");
+        config.paths.work_dir = Some(dir.path().join("work"));
+        config.paths.create_archive_root = true;
+
+        assert!(!config.paths.archive_root.exists());
+        config.ensure_archive_root().unwrap();
+        assert!(config.paths.archive_root.is_dir());
+
+        let missing = dir.path().join("archive-disabled");
+        config.paths.archive_root = missing.clone();
+        config.paths.create_archive_root = false;
+        assert!(config.ensure_archive_root().is_err());
+        assert!(!missing.exists());
     }
 
     #[test]

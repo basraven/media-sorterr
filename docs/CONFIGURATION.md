@@ -8,8 +8,10 @@ media-sorterr reads configuration in this order (later wins):
 4. `<archive_root>/.media-sorterr/settings.toml` saved by the web console.
 
 The canonical example with comments is [`config/example.toml`](../config/example.toml).
-Most sections below can be edited live from **Settings**; the server bind, archive
-root, work directory, auth, and logging cannot.
+Most sections below can be edited live from **Settings**: common fields (folders
+and common behavior) are shown first, and tuning options live under **Advanced
+settings**. Only `server.bind`, `paths.work_dir`, `auth`, and `logging` are
+startup-only.
 
 Environment variables use the section and key separated by double underscores:
 
@@ -21,11 +23,11 @@ MEDIA_SORTER_NOTIFICATIONS__NTFY__TOPIC=media-alerts
 
 Secret settings store the **name** of an environment variable, never the value.
 
-## Server (startup-only)
+## Server
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `server.bind` | `127.0.0.1:8787` | Listen address. Loopback by default. |
+| `server.bind` | `127.0.0.1:8787` | Listen address. Loopback by default. Startup-only. |
 | `server.public_url` | unset | Base URL used in notification links. |
 | `server.max_body_bytes` | `2097152` | Maximum JSON body for edits/approvals. |
 
@@ -33,10 +35,10 @@ Secret settings store the **name** of an environment variable, never the value.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `paths.landing_zone` | `./landing` | Folder where new media arrives. Read-only during analysis. Created on `serve` startup or when saved in Settings if it is missing. |
-| `paths.archive_root` | `./archive` | Folder where sorted media is written. |
+| `paths.landing_zone` | `./landing` | Folder where new media arrives. Read-only during analysis. Created on `serve` startup or when saved in Settings if it is missing. Editable live in **Runs** and **Settings**; if it is empty or has no supported media, **Analyze landing** prompts with the folder picker. |
+| `paths.archive_root` | `./archive` | Folder where sorted media is written. Editable live in **Runs** and **Settings**; if it is empty or has no supported media, **Scan archive** prompts with the folder picker. Changing it saves the settings override under both the old and new archive metadata directories and rebuilds the engine. |
 | `paths.work_dir` | OS temp | Disposable plans, caches, and thumbnails. Defaults to a per-archive folder under the system temp directory. Startup-only. |
-| `paths.create_archive_root` | `true` | Create the archive folder on first execution. Never during analysis. |
+| `paths.create_archive_root` | `true` | Create a missing archive folder when settings are saved or on first execution. Never during analysis. |
 
 Durable app data lives with the archive under `.media-sorterr/`: run records in
 `runs/`, UI-saved settings in `settings.toml`, and deduplication quarantine.
@@ -280,8 +282,18 @@ activity names.
 
 ## Settings editor behavior
 
+- **Settings** shows basic fields (both folders and common behavior) first and
+  groups tuning options under an expandable **Advanced settings** area.
 - Saving validates the effective configuration and rebuilds the engine and
   notification client before swapping them in.
+- `paths.landing_zone` and `paths.archive_root` can both be edited live from
+  **Runs** folder cards or **Settings**, using the folder picker. The saved
+  override lives at `<archive_root>/.media-sorterr/settings.toml`; when you
+  change `paths.archive_root`, the override is saved under both the previous
+  and the new archive's metadata directories (so a restart still loads the new
+  path) and the engine is rebuilt. Run records stay in the archive where they
+  were written, and startup-only settings (`server.bind`, `paths.work_dir`,
+  `auth`, `logging`) still require a restart.
 - Invalid values return a 400 with the exact field and reason; nothing is saved.
 - Settings apply to new scans, plans, and jobs. Running jobs keep their snapshot.
 - The file is written atomically with the same restrictive permissions as plans

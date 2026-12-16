@@ -1,3 +1,6 @@
+mod folders;
+mod update;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -7,7 +10,8 @@ use media_sorterr_core::config::Config;
 use media_sorterr_core::planner::Engine;
 use media_sorterr_core::store::StateStore;
 use media_sorterr_core::types::{
-    AnalysisProgress, AnalysisStage, Decision, ExecutionProgress, TransferMode,
+    AnalysisPlan, AnalysisProgress, AnalysisStage, Decision, ExecutionProgress, PlanKind,
+    TransferMode,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -70,6 +74,15 @@ enum Command {
     Rollback { batch_id: String },
     /// Print the effective, redacted configuration.
     Config,
+    /// Check for and install the latest release from GitHub.
+    Update {
+        /// Only check whether an update is available; do not download or install.
+        #[arg(long)]
+        check: bool,
+        /// Reinstall the latest release even if already up to date.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -97,14 +110,27 @@ async fn main() {
 
 async fn run() -> Result<()> {
     let cli = Cli::parse();
+    if let Command::Update { check, force } = &cli.command {
+        let check = *check;
+        let force = *force;
+        return update::run_update(check, force).await;
+    }
+
+    let quiet_logging = matches!(
+        &cli.command,
+        Command::Scan { .. } | Command::ScanArchive { .. }
+    );
     let mut config = if matches!(&cli.command, Command::Serve) {
         Config::load_for_serve(cli.config.as_deref())?
+    } else if quiet_logging {
+        Config::load_unvalidated(cli.config.as_deref())?
     } else {
         Config::load(cli.config.as_deref())?
     };
-    init_logging(&config);
+    init_logging(&config, quiet_logging);
 
     match cli.command {
+        Command::Update { .. } => unreachable!("update is handled before configuration loading"),
         Command::Serve => media_sorterr_server::serve(config).await,
         Command::Scan { wait, json } => {
             if wait && config.scan.settle_max_wait_secs == 0 {
@@ -113,25 +139,19 @@ async fn run() -> Result<()> {
             if !wait {
                 config.scan.settle_max_wait_secs = 0;
             }
+            let config = folders::prepare_scan_config(config)?;
             let engine = build_engine(&config)?;
-            let progress = analysis_progress_printer();
+            let progress = analysis_progress_printer(false);
             let plan = engine.analyze(progress).await?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&plan)?);
-            } else {
-                print_plan_summary(&plan);
-            }
+            print_analysis_result(&plan, json)?;
             Ok(())
         }
         Command::ScanArchive { json } => {
+            let config = folders::prepare_scan_archive_config(config)?;
             let engine = build_engine(&config)?;
-            let progress = analysis_progress_printer();
+            let progress = analysis_progress_printer(true);
             let plan = engine.analyze_archive(progress).await?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&plan)?);
-            } else {
-                print_plan_summary(&plan);
-            }
+            print_analysis_result(&plan, json)?;
             Ok(())
         }
         Command::Plans => {
@@ -243,9 +263,13 @@ fn build_engine(config: &Config) -> Result<Engine> {
     media_sorterr_media::build_engine(config.clone())
 }
 
-fn init_logging(config: &Config) {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(config.logging.level.clone()));
+fn init_logging(config: &Config, quiet_default: bool) {
+    let fallback = if quiet_default {
+        "warn".to_string()
+    } else {
+        config.logging.level.clone()
+    };
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(fallback));
     let builder = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr);
@@ -256,24 +280,32 @@ fn init_logging(config: &Config) {
     }
 }
 
-fn analysis_progress_printer() -> impl Fn(AnalysisProgress) + Send + Sync {
-    let state = Arc::new(Mutex::new((AnalysisStage::Scanning, 0usize)));
+fn analysis_progress_printer(scanning_archive: bool) -> impl Fn(AnalysisProgress) + Send + Sync {
+    let last_stage = Arc::new(Mutex::new(None::<AnalysisStage>));
     move |progress: AnalysisProgress| {
-        let mut last = state.lock().unwrap_or_else(|e| e.into_inner());
-        let should_print = last.0 != progress.stage
-            || progress.done == progress.total
-            || progress.done >= last.1.saturating_add(100)
-            || progress.total == 0;
-        if should_print {
-            eprintln!(
-                "[{:<16}] {:>5}/{:<5} {}",
-                progress.stage.as_str(),
-                progress.done,
-                progress.total,
-                progress.message
-            );
-            *last = (progress.stage, progress.done);
+        let mut last = last_stage.lock().unwrap_or_else(|e| e.into_inner());
+        if *last == Some(progress.stage) {
+            return;
         }
+        let line = match progress.stage {
+            AnalysisStage::Scanning => {
+                if scanning_archive {
+                    "Scanning archive..."
+                } else {
+                    "Scanning landing zone..."
+                }
+            }
+            AnalysisStage::Settling => "Checking incoming files...",
+            AnalysisStage::Probing => "Analyzing media...",
+            AnalysisStage::Hashing => "Hashing media...",
+            AnalysisStage::VisualAnalysis => "Analyzing visuals...",
+            AnalysisStage::Clustering => "Grouping media...",
+            AnalysisStage::Enriching => "Enriching metadata...",
+            AnalysisStage::Planning => "Building plan...",
+            AnalysisStage::Done => "Done.",
+        };
+        eprintln!("{line}");
+        *last = Some(progress.stage);
     }
 }
 
@@ -291,38 +323,60 @@ fn execution_progress_printer() -> impl Fn(ExecutionProgress) + Send + Sync {
     }
 }
 
-fn print_plan_summary(plan: &media_sorterr_core::types::AnalysisPlan) {
-    println!("plan:    {}", plan.batch_id);
-    println!("kind:    {}", plan.kind.as_str());
-    println!("status:  {:?}", plan.status);
-    println!("source:  {}", plan.landing_zone.display());
-    println!("archive: {}", plan.archive_root.display());
-    println!(
-        "items:   {} total, {} pending, {} approved, {} denied",
-        plan.summary.items, plan.summary.pending, plan.summary.approved, plan.summary.denied
-    );
-    println!(
-        "clusters: {} ({} low confidence), duplicates: {}",
-        plan.summary.clusters, plan.summary.low_confidence_clusters, plan.summary.duplicates
-    );
-    if plan.requires_review() {
-        println!("\nreview recommended:");
-        for cluster in plan.clusters.iter().filter(|c| c.low_confidence).take(10) {
+fn print_analysis_result(plan: &AnalysisPlan, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(plan)?);
+    } else {
+        print_plan_summary(plan);
+    }
+    Ok(())
+}
+
+fn print_plan_summary(plan: &AnalysisPlan) {
+    let kind_label = match plan.kind {
+        PlanKind::Landing => "landing import",
+        PlanKind::ArchiveDedup => "archive dedup",
+    };
+    println!("Plan {} created ({kind_label})", plan.batch_id);
+    if plan.summary.items == 0 {
+        let source = match plan.kind {
+            PlanKind::Landing => &plan.landing_zone,
+            PlanKind::ArchiveDedup => &plan.archive_root,
+        };
+        println!("  No eligible media found in {}", source.display());
+        if let Some(first) = plan.warnings.first() {
+            println!("  Note: {first}");
+        }
+        let extra_notes = plan.warnings.len().saturating_sub(1);
+        if extra_notes > 0 {
             println!(
-                "  {} {:.0}% {} ({} items)",
-                cluster.id,
-                cluster.confidence * 100.0,
-                cluster.label.value.as_deref().unwrap_or("unlabelled"),
-                cluster.item_ids.len()
+                "  Notes: {extra_notes} additional analysis note{} (use --json for details)",
+                if extra_notes == 1 { "" } else { "s" }
+            );
+        }
+        if plan.kind == PlanKind::Landing {
+            println!("  Archive: {}", plan.archive_root.display());
+        }
+    } else {
+        println!(
+            "  Items: {} · Groups: {} · Low confidence: {} · Duplicates: {}",
+            plan.summary.items,
+            plan.summary.clusters,
+            plan.summary.low_confidence_clusters,
+            plan.summary.duplicates
+        );
+        println!("  Landing: {}", plan.landing_zone.display());
+        println!("  Archive: {}", plan.archive_root.display());
+        let notes = plan.warnings.len();
+        if notes > 0 {
+            println!(
+                "  Notes: {notes} analysis note{} (use --json for details)",
+                if notes == 1 { "" } else { "s" }
             );
         }
     }
-    for warning in &plan.warnings {
-        println!("warning: {warning}");
-    }
     println!(
-        "\nNext: review in the Web GUI (`media-sorterr serve`) or inspect with \
-         `media-sorterr show {}`.",
+        "Next: media-sorterr serve  (review in the browser), or: media-sorterr show {}",
         plan.batch_id
     );
 }

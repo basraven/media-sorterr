@@ -96,7 +96,9 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/settings",
             get(api::get_settings).put(api::put_settings),
         )
+        .route("/api/storage", get(api::get_storage))
         .route("/api/whoami", get(api::whoami))
+        .route("/api/directories", get(files::directories))
         .route("/api/analyze", post(api::analyze_landing))
         .route("/api/analyze-archive", post(api::analyze_archive))
         .route("/api/jobs", get(api::list_jobs))

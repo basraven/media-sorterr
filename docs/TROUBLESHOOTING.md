@@ -2,7 +2,7 @@
 
 Start with `RUST_LOG=debug media-sorterr --config <file> serve` and reproduce the
 problem. Plans live in the disposable work directory and run records live in
-`<archive>/.media-sorterr/runs/`, so a failed job leaves them inspectable.
+`<archive>/.media-sorterr/runs/`, so a failed run leaves them inspectable.
 
 ## The console refuses to start on my LAN address
 
@@ -33,22 +33,45 @@ Check, in order:
 
 The plan's warnings list skipped/pending files and indexing failures.
 
+## Scan asks for folders or fails in a script
+
+`media-sorterr scan` and `media-sorterr scan-archive` load the configuration
+without validating it first. If `scan` finds the landing zone or archive root
+missing or empty, or `scan-archive` finds the archive root missing or empty, and
+stdin is a TTY, the command prompts interactively for the folder (accepting `~`
+and creating missing directories), then validates the config.
+
+In a non-interactive context (pipe, service, CI), a missing or empty folder fails
+with guidance instead of prompting. Provide real folders via `--config` or
+`MEDIA_SORTER_PATHS__LANDING_ZONE` / `MEDIA_SORTER_PATHS__ARCHIVE_ROOT`. Scan
+logs at `warn` by default unless `RUST_LOG` is set; `--json` prints the full plan
+JSON rather than the compact summary.
+
+## A new analysis is refused
+
+Only one run is active at a time. Starting an analysis or archive scan returns
+409 while a job is active or a plan is in draft, approved, or executing state.
+Finish, execute, or decline the open plan first. The analyze endpoints also
+return 409 when the target folder is empty or contains no supported media; use
+the folder picker in **Runs** or set the folder in **Settings**.
+
 ## The plan has odd labels or times
 
 - Place names require geocoding. If `geocoding.enabled = false`, labels fall back
   to visual/time evidence.
 - Check the inferred-value badges: EXIF, filename, cluster neighbour, file mtime.
   Anything borrowed from a neighbour is marked as inferred.
-- Edit the caption, time, place, or target path directly in Review. Edits are
-  stored in the plan, not the source file.
-- Tune `clustering.gap_hours`, `spatial_split_km`, or the confidence thresholds in
-  Settings if groups are too coarse or too fragmented.
+- Edit the caption, time, place, or target path directly in the run review in
+  **Runs**. Edits are stored in the plan, not the source file.
+- Tune `clustering.gap_hours`, `spatial_split_km`, or the confidence thresholds
+  under **Advanced settings** in **Settings** if groups are too coarse or too
+  fragmented.
 
 ## "this batch already has a run record"
 
 Executing the same batch twice is refused by design. Roll the batch back from
-**History**, then run a fresh analysis. Rollback verifies hashes before touching
-files, so it also catches manual changes.
+the past run in **Runs**, then run a fresh analysis. Rollback verifies hashes
+before touching files, so it also catches manual changes.
 
 ## Execution fails with a hash or size mismatch
 
@@ -77,10 +100,18 @@ Files that were restored are listed in the rollback section of the run record.
 
 The API validates the whole effective config. The error message names the field,
 for example `clustering.gap_hours must be a positive finite number`. Fix the value
-and save again. Changes apply to new jobs only; restart to affect a running job.
+and save again. Changes apply to new runs only; running jobs keep the settings
+they started with.
 
 If settings seem to revert after restart, check that
-`<archive>/.media-sorterr/settings.toml` exists and is readable. A malformed override is ignored with a warning in the log.
+`<archive>/.media-sorterr/settings.toml` exists and is readable. A malformed
+override is ignored with a warning in the log.
+
+If you changed `paths.archive_root`, the settings override is saved under both
+the previous and new archive's `.media-sorterr/settings.toml` so the new path
+survives a restart; run records stay in the archive where they were written.
+Startup-only values (`server.bind`, `paths.work_dir`, `auth`, `logging`) still
+need a change in TOML/environment and a restart.
 
 ## Place names are missing or slow
 
@@ -98,18 +129,33 @@ If settings seem to revert after restart, check that
 - Test the server with `curl -d "test" https://ntfy.sh/<topic>`.
 - The console shows notification failures in the job event log at `WARN`.
 
-## Jobs disappear after a restart
+## Runs disappear after a restart
 
-Running-job progress is in-memory. Run records and settings are durable; draft plans
-survive until the work directory is cleaned. A job interrupted by a restart leaves
-its plan/run record as it was; analyze again or roll back the run record.
+Current-run progress is in-memory. Run records and settings are durable; draft
+plans survive until the work directory is cleaned. A run interrupted by a
+restart leaves its plan/run record as it was; analyze again or roll back the
+past run from **Runs**.
 
 ## Cancel seems stuck
 
 Cancellation is cooperative. The current file finishes before the job stops, and
 stage-level work such as archive indexing or clustering may need to complete
-first. The job message shows *cancelling - finishing the current step* until it
-does.
+first. The active run in **Runs** shows *cancelling - finishing the current step*
+until it does.
+
+## `media-sorterr update` fails
+
+- **Permission denied** — the updater replaces the running executable, so its
+  directory must be writable by the user running the command. Move or reinstall
+  the binary in a writable location, or run with appropriate privileges. On
+  Windows, make sure no other instance is holding `media-sorterr.exe`.
+- **Checksum mismatch** — the downloaded archive did not match `SHA256SUMS`.
+  Retry the update; if it persists, download the release manually and verify
+  `SHA256SUMS` before replacing the binary.
+- **GitHub API authentication or rate limit** — set `GITHUB_TOKEN` or
+  `MEDIA_SORTER_GITHUB_TOKEN` to a token with release access. The updater needs
+  no config file; `--check` reports availability without installing, and
+  `--force` installs the latest release even if already up to date.
 
 ## The Playwright check fails
 

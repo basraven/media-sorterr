@@ -5,9 +5,12 @@ const state = {
   config: null,
   health: null,
   user: null,
+  storage: null,
   plans: [],
   plan: null,
   selectedBatch: null,
+  planFetching: null,
+  planFetchPromise: null,
   jobs: [],
   runs: [],
   run: null,
@@ -15,16 +18,16 @@ const state = {
   settingsMeta: null,
   settingsLoading: false,
   settingsError: null,
-  view: "overview",
+  view: "runs",
   search: "",
   filters: { status: "all", low: false, dupes: false, inferred: false },
   clusterSort: "confidence",
   planInitFor: null,
-  jobFilter: "all",
   selectedItems: new Set(),
   collapsedClusters: new Set(),
   jobStatus: new Map(),
   palette: { items: [], index: 0, seq: "" },
+  folderPicker: null,
   busy: false,
 };
 
@@ -36,11 +39,19 @@ const isTyping = (target) => {
 };
 
 const VIEWS = {
-  overview: { title: "Overview", sub: "Operational snapshot of the review queue, jobs, and media paths.", placeholder: "Search plans, activity, paths…" },
-  review: { title: "Review queue", sub: "Approve, deny, or correct inferred metadata before anything moves.", placeholder: "Search files, activity, target paths…" },
-  jobs: { title: "Jobs", sub: "Long-running scans, executions, and rollbacks.", placeholder: "Search jobs, stages, errors…" },
-  history: { title: "History", sub: "Transfer audit records and reversible batch history.", placeholder: "Search batch ids, paths, checksums…" },
-  system: { title: "Settings", sub: "Edit service, storage, analysis, and notification behavior.", placeholder: "Search settings…" },
+  runs: { title: "Runs", sub: "Analyze, review, approve, and execute media runs.", placeholder: "Search runs, plans, items, paths…" },
+  settings: { title: "Settings", sub: "Folders, everyday behavior, and advanced configuration.", placeholder: "Search settings…" },
+};
+
+// Legacy hash routes from the older multi-tab UI.
+const VIEW_ALIASES = {
+  overview: "runs",
+  review: "runs",
+  jobs: "runs",
+  history: "runs",
+  system: "settings",
+  runs: "runs",
+  settings: "settings",
 };
 
 /* ------------------------------------------------------------------ */
@@ -69,6 +80,8 @@ function clear(node) { node.replaceChildren(); return node; }
 
 const ICONS = {
   overview: '<rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/>',
+  runs: '<path d="M4 6h16M4 12h16M4 18h9"/><path d="M16.5 16.5l4 2-4 2z"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/>',
   review: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
   jobs: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   history: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
@@ -83,6 +96,7 @@ const ICONS = {
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   chevron: '<path d="M9 18l6-6-6-6"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
 };
 function iconSvg(name, size = 16) {
   const span = el("span", { class: "icon-svg" });
@@ -96,9 +110,12 @@ function installIcons() {
   });
   $("command-open").replaceChildren(iconSvg("palette", 16));
   $("refresh").replaceChildren(iconSvg("refresh", 16));
-  $("sidebar-close").replaceChildren(iconSvg("close", 14));
+  $("options-icon")?.replaceChildren(iconSvg("settings", 14));
   $("preview-close").replaceChildren(iconSvg("close", 16));
   $("search-icon").replaceChildren(iconSvg("scan", 15));
+  $("folder-picker-close")?.replaceChildren(iconSvg("close", 16));
+  $("options-analyze-landing")?.querySelector(".nav-icon")?.replaceChildren(iconSvg("plus", 14));
+  $("options-analyze-archive")?.querySelector(".nav-icon")?.replaceChildren(iconSvg("scan", 14));
   const commandSymbol = document.getElementById("command-symbol");
   if (commandSymbol) commandSymbol.replaceChildren(iconSvg("palette", 14));
 }
@@ -180,9 +197,14 @@ async function api(path, options = {}) {
   let data = null;
   if (text) { try { data = JSON.parse(text); } catch { data = text; } }
   if (!res.ok) {
-    const msg = data?.error?.message || (typeof data === "string" ? data : "") || res.statusText;
+    const rawMessage = data?.error?.message || (typeof data === "string" ? data : "") || "";
+    const msg = rawMessage || res.statusText;
     if (res.status === 401) banner(`Authentication required: ${msg}`, true);
-    throw new Error(msg || `HTTP ${res.status}`);
+    const err = new Error(msg || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.data = data;
+    err.rawMessage = rawMessage;
+    throw err;
   }
   return data;
 }
@@ -194,7 +216,6 @@ async function api(path, options = {}) {
 document.addEventListener("DOMContentLoaded", init);
 
 async function init() {
-  restoreSidebar();
   installIcons();
   bindChrome();
   bindKeyboard();
@@ -203,7 +224,7 @@ async function init() {
   const hash = parseHash();
   state.view = hash.view;
   state.selectedBatch = hash.plan;
-  if (hash.plan) state.view = "review";
+  if (hash.plan) state.view = "runs";
 
   try {
     await loadConfig();
@@ -212,31 +233,38 @@ async function init() {
   await refreshAll();
   if (state.selectedBatch) {
     const exists = state.plans.some((p) => p.batch_id === state.selectedBatch);
-    if (exists) await selectPlan(state.selectedBatch, { switchView: true });
-    else if (state.view === "review") setView("review", { updateHash: false });
-  } else {
-    setView(state.view, { updateHash: false });
+    if (!exists) {
+      state.selectedBatch = null;
+      state.plan = null;
+    }
   }
+  setView(state.view, { updateHash: false, clearSelection: false });
 
   setInterval(pollJobs, 1500);
   setInterval(refreshHistory, 15000);
-  window.addEventListener("resize", () => {
-    if (!isMobile()) {
-      $("app").classList.remove("sidebar-open");
-      $("drawer-backdrop").classList.remove("show");
-    }
-    updateMenuButton();
+  window.addEventListener("resize", () => closeOptionsMenu());
+  document.addEventListener("click", (event) => {
+    if ($("options-menu")?.classList.contains("hidden")) return;
+    if ($("options-menu").contains(event.target) || $("options-button").contains(event.target)) return;
+    closeOptionsMenu();
   });
 }
 
 function parseHash() {
   const raw = location.hash.replace(/^#/, "");
-  if (raw.startsWith("plan=")) return { view: "review", plan: decodeURIComponent(raw.slice(5)) };
-  if (raw.startsWith("view=")) {
-    const view = raw.slice(5);
-    if (VIEWS[view]) return { view, plan: null };
+  if (!raw) return { view: "runs", plan: null };
+  if (raw.startsWith("plan=")) {
+    try { return { view: "runs", plan: decodeURIComponent(raw.slice(5)) }; }
+    catch { return { view: "runs", plan: null }; }
   }
-  return { view: "overview", plan: null };
+  if (raw.startsWith("view=")) {
+    const params = new URLSearchParams(raw);
+    const requested = params.get("view") || "";
+    const view = VIEW_ALIASES[requested] || "runs";
+    const plan = params.get("plan") || null;
+    return { view: plan ? "runs" : view, plan };
+  }
+  return { view: "runs", plan: null };
 }
 
 async function loadConfig() {
@@ -249,6 +277,14 @@ async function loadConfig() {
   if (health.status === "fulfilled") state.health = health.value;
   if (user.status === "fulfilled") state.user = user.value;
   renderHealth();
+}
+
+async function loadStorage() {
+  try {
+    state.storage = await api("/api/storage");
+  } catch {
+    state.storage = null;
+  }
 }
 
 function renderHealth() {
@@ -268,18 +304,24 @@ function renderHealth() {
 /* ------------------------------------------------------------------ */
 
 function bindChrome() {
-  $("menu-toggle").addEventListener("click", toggleSidebar);
-  $("sidebar-close").addEventListener("click", closeMobileDrawer);
-  $("drawer-backdrop").addEventListener("click", closeMobileDrawer);
-  $("sidebar-system").addEventListener("click", () => setView("system"));
+  $("options-button").addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleOptionsMenu();
+  });
   document.querySelectorAll(".nav-item").forEach((button) => {
     button.addEventListener("click", () => {
       setView(button.dataset.view);
-      closeMobileDrawer();
+      closeOptionsMenu();
     });
   });
-  $("analyze-landing").addEventListener("click", () => startAnalysis("landing"));
-  $("analyze-archive").addEventListener("click", () => startAnalysis("archive"));
+  $("options-analyze-landing")?.addEventListener("click", () => {
+    closeOptionsMenu();
+    startAnalysis("landing");
+  });
+  $("options-analyze-archive")?.addEventListener("click", () => {
+    closeOptionsMenu();
+    startAnalysis("archive");
+  });
   $("refresh").addEventListener("click", refreshAll);
   $("command-open").addEventListener("click", openCommand);
   $("command-input").addEventListener("input", () => { state.palette.index = 0; renderCommand(); });
@@ -287,55 +329,60 @@ function bindChrome() {
   $("preview-close").addEventListener("click", closePreview);
   $("preview").addEventListener("click", (event) => { if (event.target === $("preview")) closePreview(); });
   $("detail").addEventListener("click", (event) => { if (event.target === $("detail")) closeDetail(); });
+  bindFolderPicker();
 
   let searchTimer = null;
   $("global-search").addEventListener("input", (event) => {
     state.search = event.target.value.trim();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
-      renderPlanList();
-      if (state.view === "review" || state.view === "overview" || state.view === "jobs" || state.view === "history") renderCurrentView();
+      if (state.view === "runs") {
+        renderPastRunsRegion();
+        renderReview();
+      } else if (state.view === "settings") {
+        renderCurrentView();
+      }
     }, 120);
   });
   $("global-search").addEventListener("keydown", (event) => {
-    if (event.key === "Escape") { event.target.value = ""; state.search = ""; event.target.blur(); renderCurrentView(); }
+    if (event.key === "Escape") {
+      event.target.value = "";
+      state.search = "";
+      event.target.blur();
+      if (state.view === "runs") { renderPastRunsRegion(); renderReview(); }
+      else renderCurrentView();
+    }
   });
   window.addEventListener("hashchange", async () => {
     const hash = parseHash();
     if (hash.plan) {
-      if (state.selectedBatch !== hash.plan) await selectPlan(hash.plan, { switchView: true, updateHash: false });
+      const exists = state.plans.some((p) => p.batch_id === hash.plan);
+      if (exists) await selectPlan(hash.plan, { updateHash: false });
+      else setView("runs", { updateHash: false });
     } else if (VIEWS[hash.view]) {
       setView(hash.view, { updateHash: false });
     }
   });
 }
 
-function restoreSidebar() {
-  const collapsed = localStorage.getItem("media-sorterr.sidebar") === "collapsed";
-  $("app").classList.toggle("sidebar-collapsed", collapsed && !isMobile());
-  updateMenuButton();
+function openOptionsMenu() {
+  const menu = $("options-menu");
+  if (!menu) return;
+  menu.classList.remove("hidden");
+  $("options-button").setAttribute("aria-expanded", "true");
 }
-function toggleSidebar() {
-  const app = $("app");
-  if (isMobile()) {
-    app.classList.toggle("sidebar-open");
-    $("drawer-backdrop").classList.toggle("show", app.classList.contains("sidebar-open"));
-  } else {
-    app.classList.toggle("sidebar-collapsed");
-    localStorage.setItem("media-sorterr.sidebar", app.classList.contains("sidebar-collapsed") ? "collapsed" : "open");
-  }
-  updateMenuButton();
+function closeOptionsMenu() {
+  const menu = $("options-menu");
+  if (!menu || menu.classList.contains("hidden")) return;
+  menu.classList.add("hidden");
+  $("options-button")?.setAttribute("aria-expanded", "false");
+}
+function toggleOptionsMenu() {
+  if ($("options-menu")?.classList.contains("hidden")) openOptionsMenu();
+  else closeOptionsMenu();
 }
 function closeMobileDrawer() {
-  $("app").classList.remove("sidebar-open");
-  $("drawer-backdrop").classList.remove("show");
-  updateMenuButton();
-}
-function updateMenuButton() {
-  const open = isMobile()
-    ? $("app").classList.contains("sidebar-open")
-    : !$("app").classList.contains("sidebar-collapsed");
-  $("menu-toggle").setAttribute("aria-expanded", open ? "true" : "false");
+  closeOptionsMenu();
 }
 
 function bindKeyboard() {
@@ -345,9 +392,11 @@ function bindKeyboard() {
       event.preventDefault(); openCommand(); return;
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "b") {
-      event.preventDefault(); toggleSidebar(); return;
+      event.preventDefault(); toggleOptionsMenu(); return;
     }
     if (event.key === "Escape") {
+      if (!$("options-menu").classList.contains("hidden")) { closeOptionsMenu(); return; }
+      if (state.folderPicker && !$("folder-picker").classList.contains("hidden")) { closeFolderPicker(); return; }
       if (!$("preview").classList.contains("hidden")) { closePreview(); return; }
       if (!$("detail").classList.contains("hidden")) { closeDetail(); return; }
       if (!$("command").classList.contains("hidden")) { closeCommand(); return; }
@@ -355,7 +404,7 @@ function bindKeyboard() {
     if (typing) return;
     if (event.key === "/") { event.preventDefault(); $("global-search").focus(); return; }
     if (event.key === "?") {
-      toast("Shortcuts: Ctrl/Cmd+K command palette · Ctrl/Cmd+B sidebar · / search · g then o/r/j/l/s · Esc closes panels");
+      toast("Shortcuts: Ctrl/Cmd+K command palette · Ctrl/Cmd+B options · / search · g then r/s · Esc closes panels");
       return;
     }
     if (event.key === "g") {
@@ -365,7 +414,7 @@ function bindKeyboard() {
       return;
     }
     if (state.palette.seq === "g") {
-      const map = { o: "overview", r: "review", j: "jobs", h: "history", s: "system" };
+      const map = { r: "runs", s: "settings" };
       const target = map[event.key.toLowerCase()];
       state.palette.seq = "";
       if (target) { event.preventDefault(); setView(target); }
@@ -373,23 +422,37 @@ function bindKeyboard() {
   });
 }
 
-function setView(view, { updateHash = true } = {}) {
-  if (!VIEWS[view]) view = "overview";
-  state.view = view;
+function applyViewChrome(view) {
   document.querySelectorAll(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
   document.querySelectorAll(".view").forEach((section) => section.classList.toggle("hidden", section.id !== `view-${view}`));
   updateHeader();
-  if (updateHash) {
-    if (view === "review" && state.selectedBatch) window.history.replaceState(null, "", `#plan=${encodeURIComponent(state.selectedBatch)}`);
-    else window.history.replaceState(null, "", `#view=${view}`);
+}
+
+function updateHashForView(view) {
+  if (view === "runs" && state.selectedBatch) {
+    window.history.replaceState(null, "", `#plan=${encodeURIComponent(state.selectedBatch)}`);
+  } else {
+    window.history.replaceState(null, "", `#view=${view}`);
   }
+}
+
+function setView(view, { updateHash = true, clearSelection = true } = {}) {
+  if (!VIEWS[view]) view = "runs";
+  if (view === "runs" && clearSelection) {
+    state.selectedBatch = null;
+    state.run = null;
+  }
+  state.view = view;
+  applyViewChrome(view);
+  if (updateHash) updateHashForView(view);
+  if (view === "runs") syncDisplayedPlan({ render: false });
   renderCurrentView();
   window.scrollTo({ top: 0, behavior: "instant" });
   closeMobileDrawer();
 }
 
 function updateHeader() {
-  const meta = VIEWS[state.view] || VIEWS.overview;
+  const meta = VIEWS[state.view] || VIEWS.runs;
   $("crumb-current").textContent = meta.title;
   $("view-title").textContent = meta.title;
   $("global-search").placeholder = meta.placeholder;
@@ -397,19 +460,53 @@ function updateHeader() {
 }
 
 function renderCurrentView() {
-  if (state.view === "overview") renderOverview();
-  else if (state.view === "review") renderReview();
-  else if (state.view === "jobs") renderJobs();
-  else if (state.view === "history") renderHistory();
-  else if (state.view === "system") renderSystem();
+  if (state.view === "runs") renderRuns();
+  else if (state.view === "settings") renderSettings();
+  else { state.view = "runs"; renderRuns(); }
 }
 
 /* ------------------------------------------------------------------ */
 /* Data refresh                                                        */
 /* ------------------------------------------------------------------ */
 
+const ACTIVE_PLAN_STATUSES = new Set(["draft", "approved", "executing"]);
+const isPastPlanStatus = (status) => !ACTIVE_PLAN_STATUSES.has(status);
+
+function landingFolderPath() {
+  return state.config?.paths?.landing_zone || state.storage?.landing_zone || state.health?.landing_zone || "";
+}
+function archiveFolderPath() {
+  return state.config?.paths?.archive_root || state.storage?.archive_root || state.health?.archive_root || "";
+}
+
+function currentPlanSummary() {
+  const active = state.plans.filter((p) => ACTIVE_PLAN_STATUSES.has(p.status));
+  if (!active.length) return null;
+  active.sort((a, b) => (Date.parse(b.updated_at || b.created_at || 0) || 0) - (Date.parse(a.updated_at || a.created_at || 0) || 0));
+  return active[0];
+}
+
+function shownPlanSummary() {
+  if (state.selectedBatch) {
+    const selected = state.plans.find((p) => p.batch_id === state.selectedBatch);
+    if (selected) return selected;
+  }
+  return currentPlanSummary();
+}
+
+function shownPlanBatchId() {
+  return shownPlanSummary()?.batch_id || null;
+}
+
 async function refreshAll() {
-  await Promise.allSettled([loadPlans(), loadJobs(), refreshHistory(), loadSettings()]);
+  await Promise.allSettled([
+    loadConfig(),
+    loadStorage(),
+    loadPlans(),
+    loadJobs({ render: false }),
+    refreshHistory({ render: false }),
+    loadSettings(),
+  ]);
   renderCurrentView();
 }
 
@@ -421,90 +518,142 @@ async function loadPlans() {
       state.selectedBatch = null;
       state.plan = null;
     }
-    renderPlanList();
     updateBadges();
-    if (state.selectedBatch && state.plans.some((p) => p.batch_id === state.selectedBatch)) {
-      await fetchPlan(state.selectedBatch, { render: state.view === "review" });
-    }
+    const target = shownPlanBatchId();
+    if (target) await fetchPlan(target, { explicit: false, render: false });
+    else { state.plan = null; state.selectedItems.clear(); }
   } catch (err) { banner(err.message, true); }
 }
 
-async function fetchPlan(batchId, { render = true } = {}) {
+async function fetchPlan(batchId, { render = true, explicit = false } = {}) {
   try {
-    state.plan = await api(`/api/plans/${encodeURIComponent(batchId)}`);
-    state.selectedBatch = batchId;
-    if (state.planInitFor !== state.plan.batch_id) {
-      state.planInitFor = state.plan.batch_id;
-      state.collapsedClusters = new Set((state.plan.clusters || []).map((c) => c.id));
-      const firstLow = (state.plan.clusters || []).find((c) => c.low_confidence);
+    const plan = await api(`/api/plans/${encodeURIComponent(batchId)}`);
+    state.plan = plan;
+    if (explicit) state.selectedBatch = batchId;
+    if (state.planInitFor !== plan.batch_id) {
+      state.planInitFor = plan.batch_id;
+      state.collapsedClusters = new Set((plan.clusters || []).map((c) => c.id));
+      const firstLow = (plan.clusters || []).find((c) => c.low_confidence);
       if (firstLow) state.collapsedClusters.delete(firstLow.id);
     }
-    state.selectedItems = new Set([...state.selectedItems].filter((id) => state.plan.items?.some((i) => i.id === id)));
-    renderPlanList();
+    state.selectedItems = new Set([...state.selectedItems].filter((id) => plan.items?.some((i) => i.id === id)));
     updateBadges();
-    if (render && state.view === "review") renderReview();
-  } catch (err) { toast(err.message, true); }
+    if (render && state.view === "runs") renderReview();
+    return plan;
+  } catch (err) {
+    if (explicit) toast(err.message, true);
+    return null;
+  }
 }
 
-async function selectPlan(batchId, { switchView = true, updateHash = true } = {}) {
-  await fetchPlan(batchId, { render: false });
-  if (!state.plan) return;
+async function syncDisplayedPlan({ render = false } = {}) {
+  const target = shownPlanBatchId();
+  if (!target) {
+    state.plan = null;
+    state.selectedItems.clear();
+    return null;
+  }
+  if (state.plan?.batch_id === target) return state.plan;
+  if (state.planFetching === target && state.planFetchPromise) return state.planFetchPromise;
+  state.planFetching = target;
+  state.planFetchPromise = fetchPlan(target, { explicit: false, render }).finally(() => {
+    if (state.planFetching === target) {
+      state.planFetching = null;
+      state.planFetchPromise = null;
+    }
+  });
+  return state.planFetchPromise;
+}
+
+async function selectPlan(batchId, { switchView = true, updateHash = true, scroll = true } = {}) {
+  const plan = await fetchPlan(batchId, { render: false, explicit: true });
+  if (!plan) return;
   state.selectedItems.clear();
-  if (switchView) state.view = "review";
+  state.run = null;
   if (switchView) {
-    document.querySelectorAll(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === "review"));
-    document.querySelectorAll(".view").forEach((section) => section.classList.toggle("hidden", section.id !== "view-review"));
-    updateHeader();
+    state.view = "runs";
+    applyViewChrome("runs");
   }
   if (updateHash) window.history.replaceState(null, "", `#plan=${encodeURIComponent(batchId)}`);
   if (switchView) {
-    renderReview();
-    window.scrollTo({ top: 0, behavior: "instant" });
+    renderCurrentView();
+    if (scroll) {
+      requestAnimationFrame(() => {
+        const focus = $("run-focus");
+        if (focus) focus.scrollIntoView({ behavior: "smooth", block: "start" });
+        else window.scrollTo({ top: 0, behavior: "instant" });
+      });
+    }
   }
   closeMobileDrawer();
 }
 
-async function loadJobs() {
+async function showCurrentRun() {
+  state.selectedBatch = null;
+  state.run = null;
+  if (state.view === "runs") window.history.replaceState(null, "", "#view=runs");
+  await syncDisplayedPlan({ render: false });
+  renderCurrentView();
+  requestAnimationFrame(() => $("run-focus")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+}
+
+function jobsSignature(jobs) {
+  return (jobs || []).map((j) => `${j.id}:${j.status}:${j.stage}:${j.done}:${j.total}:${j.message || ""}:${j.error || ""}:${j.events?.length || 0}`).join("|");
+}
+function runsSignature(runs) {
+  return (runs || []).map((r) => `${r.batch_id}:${r.status}:${r.items}:${r.failures}:${r.updated_at || r.created_at || ""}`).join("|");
+}
+
+async function loadJobs({ render = true } = {}) {
   try {
+    const before = jobsSignature(state.jobs);
     state.jobs = await api("/api/jobs");
     updateBadges();
-    if (state.view === "jobs") renderJobs();
-    if (state.view === "overview") renderOverview();
+    if (render && state.view === "runs" && before !== jobsSignature(state.jobs)) {
+      renderActiveJobsRegion();
+      renderSessionActivityRegion();
+    }
   } catch { /* polling is best-effort */ }
 }
 
 async function pollJobs() {
-  const previous = state.jobStatus;
-  const before = state.jobs.map((j) => `${j.id}:${j.status}`).join("|");
-  await loadJobs();
-  const after = state.jobs.map((j) => `${j.id}:${j.status}`).join("|");
-  let changed = false;
+  const beforeStatus = new Map(state.jobs.map((j) => [j.id, j.status]));
+  const beforeSig = jobsSignature(state.jobs);
+  await loadJobs({ render: false });
+  let terminalChange = false;
   for (const job of state.jobs) {
-    const was = previous.get(job.id);
+    const was = beforeStatus.get(job.id) ?? state.jobStatus.get(job.id);
     if (was && was !== job.status && ["succeeded", "failed", "cancelled"].includes(job.status)) {
-      changed = true;
+      terminalChange = true;
       if (job.status === "succeeded") toast(`${job.kind.replaceAll("_", " ")} completed${job.plan_id ? ` — ${shortId(job.plan_id)}` : ""}.`);
       else if (job.status === "cancelled") toast(`${job.kind.replaceAll("_", " ")} cancelled.`);
       else toast(`${job.kind.replaceAll("_", " ")} failed: ${job.error || job.message}`, true);
     }
-    previous.set(job.id, job.status);
+    state.jobStatus.set(job.id, job.status);
   }
-  if (changed || before !== after) {
-    await Promise.allSettled([loadPlans(), refreshHistory()]);
-    if (state.selectedBatch && state.plans.some((p) => p.batch_id === state.selectedBatch)) {
-      await fetchPlan(state.selectedBatch, { render: state.view === "review" });
+  const afterSig = jobsSignature(state.jobs);
+  if (terminalChange) {
+    await Promise.allSettled([loadPlans(), refreshHistory({ render: false }), loadStorage()]);
+    if (state.run?.batch_id) {
+      try { state.run = await api(`/api/runs/${encodeURIComponent(state.run.batch_id)}`); }
+      catch { /* run detail refresh is best-effort */ }
     }
-    renderCurrentView();
+    if (state.view === "runs") renderCurrentView();
+  } else if (beforeSig !== afterSig) {
+    if (state.view === "runs") {
+      renderActiveJobsRegion();
+      renderSessionActivityRegion();
+    }
   }
 }
 
-async function refreshHistory() {
+async function refreshHistory({ render = true } = {}) {
   try {
+    const before = runsSignature(state.runs);
     const data = await api("/api/runs");
     state.runs = data.runs || [];
     updateBadges();
-    if (state.view === "history") renderHistory();
-    if (state.view === "overview") renderOverview();
+    if (render && state.view === "runs" && before !== runsSignature(state.runs)) renderPastRunsRegion();
   } catch { /* best-effort */ }
 }
 
@@ -513,322 +662,854 @@ function updateBadges() {
   const pending = drafts.reduce((n, p) => n + (p.summary?.pending || 0), 0);
   const low = drafts.reduce((n, p) => n + (p.summary?.low_confidence_clusters || 0), 0);
   const running = state.jobs.filter(isActiveJob).length;
-  const failures = state.runs.filter((l) => l.failures > 0 || ["partially_completed", "failed"].includes(l.status)).length;
-  const reviewBadge = $("nav-review-badge");
-  reviewBadge.textContent = drafts.length ? String(drafts.length) : "";
-  reviewBadge.classList.toggle("hidden", drafts.length === 0);
-  reviewBadge.classList.toggle("warn", pending > 0 || low > 0);
-  const jobsBadge = $("nav-jobs-badge");
-  jobsBadge.textContent = running ? String(running) : "";
-  jobsBadge.classList.toggle("hidden", !running);
-  const runBadge = $("nav-history-badge");
-  runBadge.textContent = failures ? String(failures) : "";
-  runBadge.classList.toggle("hidden", !failures);
-  runBadge.classList.toggle("bad", failures > 0);
+  const badge = $("nav-runs-badge");
+  if (!badge) return;
+  const count = drafts.length + running;
+  badge.textContent = count ? String(count) : "";
+  badge.classList.toggle("hidden", count === 0);
+  badge.classList.toggle("warn", count > 0 && (pending > 0 || low > 0 || running > 0));
 }
 
 async function cancelJob(job) {
   try {
     await api(`/api/jobs/${encodeURIComponent(job.id)}/cancel`, { method: "POST", body: {} });
     toast(`Cancelling ${job.kind.replaceAll("_", " ")} — it will stop after the current step.`);
-    await loadJobs();
+    await loadJobs({ render: false });
     renderCurrentView();
   } catch (err) {
     toast(err.message, true);
   }
 }
 
-async function startAnalysis(kind) {
-  try {
-    const path = kind === "archive" ? "/api/analyze-archive" : "/api/analyze";
-    const label = kind === "archive" ? "archive dedup scan" : "landing analysis";
-    const job = await api(path, { method: "POST", body: {} });
-    toast(`${label} started (${job.id}). Commit 1 is read-only.`);
-    setView("jobs");
-    await loadJobs();
-  } catch (err) { toast(err.message, true); }
+function isNoMediaError(err) {
+  if (err?.status !== 409) return false;
+  const raw = String(err.rawMessage || "").trim();
+  if (!raw) return true;
+  return /no eligible|empty|no media|no files|nothing to analyze|contains no/i.test(raw) || /no eligible|empty|no media|no files/i.test(String(err.message || ""));
 }
 
-/* ------------------------------------------------------------------ */
-/* Overview                                                           */
-/* ------------------------------------------------------------------ */
-
-function renderOverview() {
-  const box = $("view-overview");
-  clear(box);
-  const plans = state.plans;
-  const query = state.search.toLowerCase();
-  const filteredPlans = query
-    ? plans.filter((p) => `${p.batch_id} ${p.kind} ${p.status} ${p.landing_zone} ${p.archive_root}`.toLowerCase().includes(query))
-    : plans;
-  const filteredJobs = query
-    ? state.jobs.filter((j) => `${j.kind} ${j.status} ${j.stage} ${j.message} ${j.error || ""} ${j.plan_id || ""}`.toLowerCase().includes(query))
-    : state.jobs;
-  const drafts = plans.filter((p) => p.status === "draft");
-  const approved = plans.filter((p) => p.status === "approved");
-  const pending = drafts.reduce((n, p) => n + (p.summary?.pending || 0), 0);
-  const low = drafts.reduce((n, p) => n + (p.summary?.low_confidence_clusters || 0), 0);
-  const duplicates = drafts.reduce((n, p) => n + (p.summary?.duplicates || 0), 0);
-  const running = state.jobs.filter(isActiveJob).length;
-  const completed = plans.filter((p) => p.status === "completed").length;
-  const attention = [];
-  for (const plan of drafts) {
-    if ((plan.summary?.pending || 0) > 0 || (plan.summary?.low_confidence_clusters || 0) > 0) attention.push({ kind: "review", plan });
-  }
-  for (const plan of approved) attention.push({ kind: "execute", plan });
-  for (const job of state.jobs.filter((j) => j.status === "failed").slice(0, 4)) attention.push({ kind: "job", job });
-  for (const run of state.runs.filter((l) => ["partially_completed", "failed"].includes(l.status)).slice(0, 3)) attention.push({ kind: "run", run });
-
-  box.append(el("div", { class: "page-head" },
-    el("div", null,
-      el("h1", { text: "Operations overview" }),
-      el("p", { text: "Review pending plans, monitor background work, and inspect the storage boundaries. Analysis is read-only; nothing moves until a plan is approved." }),
-      el("div", { class: "row gap wrap", style: "margin-top:.8rem" },
-        el("button", { class: "btn primary", onclick: () => startAnalysis("landing"), text: "Analyze landing" }),
-        el("button", { class: "btn secondary", onclick: () => startAnalysis("archive"), text: "Scan archive" }),
-      ),
-    ),
-    el("div", { class: "hero-stat" },
-      el("span", { class: "hero-stat-kicker", text: "Awaiting review" }),
-      el("strong", { text: String(pending) }),
-      el("span", { class: "hero-stat-sub", text: `pending item${pending === 1 ? "" : "s"} · ${low} low-confidence group${low === 1 ? "" : "s"}` }),
-    ),
-  ));
-
-  const metrics = el("div", { class: "metrics" },
-    metric("Review queue", drafts.length, "plans awaiting decisions", drafts.length ? "warn" : ""),
-    metric("Pending items", pending, "across draft plans", pending ? "warn" : "ok"),
-    metric("Low confidence", low, "groups to inspect", low ? "warn" : "ok"),
-    metric("Duplicate candidates", duplicates, "in draft plans", duplicates ? "bad" : ""),
-    metric("Running jobs", running, running ? "in progress" : "idle", running ? "warn" : ""),
-    metric("Completed batches", completed, "recorded executions", "ok"),
-  );
-  box.append(metrics);
-
-  const attentionPanel = el("section", { class: "panel" },
-    el("div", { class: "panel-head" },
-      el("div", null, el("h3", { text: "Needs attention" }), el("p", { text: "The shortest path to a clean queue." })),
-      el("button", { class: "panel-link", onclick: () => setView("review"), text: "Open review" }),
-    ),
-    renderAttention(attention),
-  );
-  const quickPanel = el("section", { class: "panel" },
-    el("div", { class: "panel-head" }, el("div", null, el("h3", { text: "Quick actions" }), el("p", { text: "Common operator workflows." }))),
-    el("div", { class: "quick-actions" },
-      quickAction("review", "Review pending plans", `${drafts.length} draft plan(s)`, () => setView("review")),
-      quickAction("jobs", "Inspect running jobs", `${running} active job(s)`, () => setView("jobs")),
-      quickAction("history", "Open run history", `${state.runs.length} run(s)`, () => setView("history")),
-      quickAction("system", "Configuration & paths", "Auth, storage, inference", () => setView("system")),
-    ),
-  );
-  box.append(el("div", { class: "grid-2" }, attentionPanel, quickPanel));
-
-  const recentPlans = el("section", { class: "panel" },
-    el("div", { class: "panel-head" },
-      el("div", null, el("h3", { text: "Recent plans" }), el("p", { text: "Landing imports and archive dedup plans." })),
-      el("button", { class: "panel-link", onclick: () => setView("review"), text: "All plans" }),
-    ),
-    renderPlanRows(filteredPlans.slice(0, 7)),
-  );
-  const recentActivity = el("section", { class: "panel" },
-    el("div", { class: "panel-head" },
-      el("div", null, el("h3", { text: "Recent activity" }), el("p", { text: "Latest jobs in this server session." })),
-      el("button", { class: "panel-link", onclick: () => setView("jobs"), text: "All jobs" }),
-    ),
-    renderActivityRows(filteredJobs.slice(0, 7)),
-  );
-  box.append(el("div", { class: "grid-2" }, recentPlans, recentActivity));
-
-  const storage = el("section", { class: "panel" },
-    el("div", { class: "panel-head" }, el("div", null, el("h3", { text: "Storage & service" }), el("p", { text: "Configured roots and identity." }))),
-    renderStorageRows(),
-  );
-  const queue = el("section", { class: "panel" },
-    el("div", { class: "panel-head" },
-      el("div", null, el("h3", { text: "Review queue" }), el("p", { text: "Draft plans by pending work." })),
-      el("button", { class: "panel-link", onclick: () => setView("review"), text: "Open" }),
-    ),
-    renderQueueRows(filteredPlans.filter((p) => p.status === "draft")),
-  );
-  box.append(el("div", { class: "grid-2" }, storage, queue));
-}
-
-function metric(label, value, hint, cls = "") {
-  return el("div", { class: `metric ${cls}` },
-    el("div", { class: "metric-value", text: String(value ?? 0) }),
-    el("div", { class: "metric-label", text: label }),
-    hint ? el("div", { class: "metric-hint", text: hint }) : null,
-  );
-}
-
-function quickAction(icon, title, sub, onclick) {
-  return el("button", { class: "quick-action", onclick },
-    el("span", { class: "quick-icon" }, iconSvg(icon, 15)),
-    el("span", { class: "quick-copy" }, el("strong", { text: title }), el("span", { text: sub })),
-    el("span", { class: "quick-arrow" }, iconSvg("arrow", 14)),
-  );
-}
-
-function renderAttention(items) {
-  const box = el("div", { class: "attention-list" });
-  if (!items.length) {
-    box.append(el("div", { class: "empty-state" }, el("strong", { text: "All clear." }), " No pending review, failed jobs, or incomplete runs."));
-    return box;
-  }
-  for (const item of items.slice(0, 8)) {
-    if (item.kind === "review") {
-      const p = item.plan;
-      box.append(el("div", { class: "attention-item" },
-        el("span", { class: "mark" }),
-        el("div", { class: "attention-copy" },
-          el("div", { class: "attention-title", text: `${planKindLabel(p.kind)} · ${shortId(p.batch_id)}` }),
-          el("div", { class: "attention-sub", text: `${p.summary?.pending || 0} pending · ${p.summary?.low_confidence_clusters || 0} low-confidence groups` }),
-        ),
-        el("button", { class: "btn tiny secondary attention-action", onclick: () => selectPlan(p.batch_id), text: "Review" }),
-      ));
-    } else if (item.kind === "execute") {
-      const p = item.plan;
-      box.append(el("div", { class: "attention-item" },
-        el("span", { class: "mark", style: "background:var(--accent);box-shadow:0 0 0 3px rgba(99,168,255,.08)" }),
-        el("div", { class: "attention-copy" },
-          el("div", { class: "attention-title", text: `Approved and ready to execute · ${shortId(p.batch_id)}` }),
-          el("div", { class: "attention-sub", text: `${p.summary?.approved || 0} approved item(s), ${p.summary?.denied || 0} denied` }),
-        ),
-        el("button", { class: "btn tiny primary attention-action", onclick: () => selectPlan(p.batch_id), text: "Execute" }),
-      ));
-    } else if (item.kind === "job") {
-      const job = item.job;
-      box.append(el("div", { class: "attention-item bad" },
-        el("span", { class: "mark" }),
-        el("div", { class: "attention-copy" },
-          el("div", { class: "attention-title", text: `${job.kind.replaceAll("_", " ")} failed` }),
-          el("div", { class: "attention-sub", text: job.error || job.message }),
-        ),
-        el("button", { class: "btn tiny secondary attention-action", onclick: () => setView("jobs"), text: "Inspect" }),
-      ));
-    } else if (item.kind === "run") {
-      const l = item.run;
-      box.append(el("div", { class: "attention-item bad" },
-        el("span", { class: "mark" }),
-        el("div", { class: "attention-copy" },
-          el("div", { class: "attention-title", text: `Run record ${shortId(l.batch_id)} · ${statusLabel(l.status)}` }),
-          el("div", { class: "attention-sub", text: `${l.failures} failed entry(ies)` }),
-        ),
-        el("button", { class: "btn tiny secondary attention-action", onclick: () => { setView("history"); loadRun(l.batch_id); }, text: "Inspect" }),
-      ));
+async function startAnalysis(kind, { skipStorageCheck = false } = {}) {
+  const target = kind === "archive" ? "archive" : "landing";
+  const label = target === "archive" ? "Archive" : "Landing";
+  if (!skipStorageCheck) {
+    await loadStorage();
+    const s = state.storage;
+    if (s) {
+      const exists = target === "archive" ? s.archive_exists : s.landing_exists;
+      const hasMedia = target === "archive" ? s.archive_has_media : s.landing_has_media;
+      if (!exists || !hasMedia) {
+        const reason = !exists
+          ? `${label} folder doesn't exist — choose a folder that contains photos/videos.`
+          : `${label} folder is empty — choose a folder that contains photos/videos.`;
+        openFolderPicker({
+          target,
+          mode: "save",
+          flowKind: kind,
+          reason,
+          currentPath: target === "archive" ? archiveFolderPath() : landingFolderPath(),
+        });
+        return;
+      }
     }
   }
-  return box;
-}
-
-function renderPlanRows(plans) {
-  const box = el("div", { class: "activity-list" });
-  if (!plans.length) return el("div", { class: "empty-state", text: "No plans yet. Run an analysis to create one." });
-  for (const plan of plans) {
-    const progress = plan.summary?.items ? Math.round(((plan.summary.approved + plan.summary.denied) / plan.summary.items) * 100) : 0;
-    box.append(el("button", { class: "queue-item", onclick: () => selectPlan(plan.batch_id) },
-      el("div", { class: "queue-top" },
-        el("span", { class: "queue-name", text: shortId(plan.batch_id) }),
-        el("span", { class: `pill ${plan.kind}`, text: planKindLabel(plan.kind) }),
-        el("span", { class: `pill ${statusClass(plan.status)}`, text: statusLabel(plan.status) }),
-      ),
-      el("div", { class: "queue-bar" }, el("span", { style: `width:${progress}%` })),
-      el("div", { class: "queue-meta" },
-        el("span", { text: `${plan.summary?.items || 0} items` }),
-        el("span", { text: `${plan.summary?.pending || 0} pending` }),
-        el("span", { text: `${plan.summary?.low_confidence_clusters || 0} low confidence` }),
-        el("span", { class: "right", text: relativeDate(plan.created_at) }),
-      ),
-    ));
+  try {
+    const apiPath = target === "archive" ? "/api/analyze-archive" : "/api/analyze";
+    const jobLabel = target === "archive" ? "archive dedup scan" : "landing analysis";
+    const job = await api(apiPath, { method: "POST", body: {} });
+    toast(`${jobLabel} started (${job.id}). Analysis is read-only; nothing moves until you approve.`);
+    state.selectedBatch = null;
+    state.run = null;
+    if (state.view !== "runs") {
+      state.view = "runs";
+      applyViewChrome("runs");
+    }
+    window.history.replaceState(null, "", "#view=runs");
+    await loadJobs({ render: false });
+    renderCurrentView();
+    requestAnimationFrame(() => $("active-jobs-region")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  } catch (err) {
+    if (isNoMediaError(err)) {
+      await loadStorage();
+      const reason = `${label} folder is empty — choose a folder that contains photos/videos.`;
+      openFolderPicker({
+        target,
+        mode: "save",
+        flowKind: kind,
+        reason,
+        currentPath: target === "archive" ? archiveFolderPath() : landingFolderPath(),
+      });
+      return;
+    }
+    toast(err.message, true);
   }
-  return box;
 }
 
-function renderActivityRows(jobs) {
-  const box = el("div", { class: "activity-list" });
-  if (!jobs.length) return el("div", { class: "empty-state", text: "No jobs in this server session yet." });
-  for (const job of jobs) {
-    box.append(el("div", { class: "activity-row" },
-      el("span", { class: `status-dot ${job.status === "succeeded" ? "ok" : job.status === "failed" ? "bad" : ""}` }),
-      el("div", { class: "activity-copy" },
-        el("div", { class: "activity-title", text: `${job.kind.replaceAll("_", " ")} · ${statusLabel(job.status)}` }),
-        el("div", { class: "activity-sub", text: job.message || job.stage }),
-      ),
-      el("span", { class: "muted tiny", text: relativeDate(job.created_at) }),
-    ));
-  }
-  return box;
-}
+/* ------------------------------------------------------------------ */
+/* Runs                                                                */
+/* ------------------------------------------------------------------ */
 
-function renderStorageRows() {
-  const c = state.config || {};
-  const rows = [
-    ["Landing zone", c.paths?.landing_zone || "—"],
-    ["Archive root", c.paths?.archive_root || "—"],
-    ["Run history", c.paths?.archive_root ? `${c.paths.archive_root}/.media-sorterr/runs` : "—"],
-    ["Work directory", state.settingsMeta?.work_dir || "—"],
-    ["Auth mode", c.auth?.mode || "—"],
-    ["Transfer default", c.transfer?.default_mode || "—"],
-    ["Inference", `${c.inference?.backend || "—"} / ${c.inference?.device || "—"}`],
-  ];
-  return el("div", { class: "storage-list" }, ...rows.map(([k, v]) =>
-    el("div", { class: "storage-row" }, el("span", { class: "k", text: k }), el("span", { class: "v", text: v }))
+function renderRuns() {
+  const box = $("view-runs");
+  clear(box);
+  box.append(el("div", { class: "page-head runs-page-head" },
+    el("div", null,
+      el("h1", { text: "Runs" }),
+      el("p", { text: "Analyze media, review the proposed plan, approve it, and execute. Nothing moves until you approve." }),
+    ),
+    el("div", { class: "row gap wrap" },
+      el("button", { class: "btn primary", type: "button", onclick: () => startAnalysis("landing"), text: "Analyze landing" }),
+      el("button", { class: "btn secondary", type: "button", onclick: () => startAnalysis("archive"), text: "Scan archive" }),
+    ),
   ));
+  box.append(renderStorageCards());
+  box.append(el("div", { id: "active-jobs-region" }, renderActiveJobsContent()));
+  const focus = el("section", { id: "run-focus", class: "run-focus" });
+  box.append(focus);
+  renderRunFocus(focus);
+  const past = el("section", { id: "past-runs", class: "panel past-runs" });
+  box.append(past);
+  renderPastRuns(past);
+  const session = el("div", { id: "session-activity-region" });
+  box.append(session);
+  renderSessionActivityRegion();
 }
 
-function renderQueueRows(drafts) {
-  const box = el("div", { class: "queue-list" });
-  if (!drafts.length) return el("div", { class: "empty-state", text: "The review queue is empty." });
-  for (const plan of drafts) {
-    const decided = (plan.summary?.approved || 0) + (plan.summary?.denied || 0);
-    const total = plan.summary?.items || 0;
-    const progress = total ? Math.round((decided / total) * 100) : 0;
-    box.append(el("div", { class: "queue-item", onclick: () => selectPlan(plan.batch_id) },
-      el("div", { class: "queue-top" },
-        el("span", { class: "queue-name", text: shortId(plan.batch_id) }),
-        el("span", { class: `pill ${plan.kind}`, text: planKindLabel(plan.kind) }),
-      ),
-      el("div", { class: "queue-bar" }, el("span", { style: `width:${progress}%` })),
-      el("div", { class: "queue-meta" },
-        el("span", { text: `${decided}/${total} decided` }),
-        el("span", { text: `${plan.summary?.low_confidence_clusters || 0} low confidence` }),
-      ),
-    ));
+function storageStatusFor(target) {
+  const s = state.storage;
+  if (!s) return { label: "Status unknown", cls: "" };
+  const exists = target === "archive" ? s.archive_exists : s.landing_exists;
+  const hasMedia = target === "archive" ? s.archive_has_media : s.landing_has_media;
+  if (exists === false) return { label: "Folder missing", cls: "failed" };
+  if (hasMedia === true) return { label: "Media found", cls: "completed" };
+  if (hasMedia === false) return { label: "No media", cls: "draft" };
+  return { label: exists ? "Folder ready" : "Folder missing", cls: exists ? "approved" : "failed" };
+}
+
+function storageCard(target, title, desc, path) {
+  const status = storageStatusFor(target);
+  const changeFolder = () => openFolderPicker({
+    target,
+    mode: "save",
+    currentPath: path,
+    reason: target === "archive"
+      ? "Choose the folder where sorted files are stored."
+      : "Choose the source folder for new photos and videos.",
+  });
+  return el("article", {
+    class: "storage-card is-editable",
+    dataset: { folder: target },
+    title: `Click to change the ${title.toLowerCase()}`,
+    onclick: (event) => {
+      if (event.target.closest("button")) return;
+      changeFolder();
+    },
+  },
+    el("div", { class: "storage-card-top" },
+      el("div", { class: "storage-card-title" }, iconSvg("folder", 14), el("span", { text: title })),
+      el("button", {
+        class: "btn tiny secondary storage-change",
+        type: "button",
+        onclick: changeFolder,
+        text: "Change",
+      }),
+    ),
+    el("button", {
+      class: "storage-path",
+      type: "button",
+      title: `Change ${title.toLowerCase()}`,
+      "aria-label": `Change ${title.toLowerCase()} (${path || "not set"})`,
+      onclick: changeFolder,
+    },
+      el("span", { class: "storage-path-text", text: path || "Not set" }),
+      el("span", { class: "storage-path-edit", "aria-hidden": "true", text: "✎" }),
+    ),
+    el("div", { class: "storage-card-foot" },
+      el("span", { class: `pill ${status.cls}`, text: status.label }),
+      el("span", { class: "muted tiny storage-desc", text: desc }),
+    ),
+  );
+}
+
+function renderStorageCards() {
+  return el("div", { class: "storage-cards" },
+    storageCard("landing", "Landing folder", "Source folder for new photos and videos.", landingFolderPath()),
+    storageCard("archive", "Archive folder", "Destination folder for sorted files.", archiveFolderPath()),
+  );
+}
+
+/* Folder picker modal -------------------------------------------------- */
+
+function folderPathFor(target) {
+  return target === "archive" ? archiveFolderPath() : landingFolderPath();
+}
+
+function bindFolderPicker() {
+  if (!$("folder-picker")) return;
+  $("folder-picker-close").addEventListener("click", () => closeFolderPicker());
+  $("folder-cancel").addEventListener("click", () => closeFolderPicker());
+  $("folder-picker").addEventListener("click", (event) => { if (event.target === $("folder-picker")) closeFolderPicker(); });
+  $("folder-up").addEventListener("click", () => {
+    const parent = state.folderPicker?.data?.parent;
+    if (parent) loadFolderPicker(parent);
+  });
+  $("folder-home").addEventListener("click", () => {
+    const home = state.folderPicker?.data?.home;
+    loadFolderPicker(home || "");
+  });
+  $("folder-go").addEventListener("click", () => {
+    const value = $("folder-path-input").value.trim();
+    loadFolderPicker(value);
+  });
+  attachPathAutocomplete($("folder-path-input"), {
+    onSelect: (entry) => loadFolderPicker(entry.path),
+    onEnter: (value) => loadFolderPicker(value),
+  });
+  $("folder-choose").addEventListener("click", chooseFolder);
+}
+
+let pathAutocompleteCounter = 0;
+
+function splitPathForAutocomplete(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return { dir: ".", prefix: "" };
+  const index = Math.max(raw.lastIndexOf("/"), raw.lastIndexOf("\\"));
+  if (index === -1) return { dir: ".", prefix: raw };
+  return { dir: raw.slice(0, index + 1) || "/", prefix: raw.slice(index + 1) };
+}
+
+function attachPathAutocomplete(input, options = {}) {
+  if (!input || input.dataset.pathAutocomplete === "1") return;
+  input.dataset.pathAutocomplete = "1";
+  const wrap = input.closest(".path-input-wrap") || input.parentElement;
+  if (!wrap) return;
+  wrap.classList.add("path-input-wrap");
+  let menu = wrap.querySelector(".path-suggestions");
+  if (!menu) {
+    menu = el("div", { class: "path-suggestions hidden", role: "listbox", "aria-label": "Folder suggestions" });
+    wrap.append(menu);
   }
-  return box;
+  if (!menu.id) menu.id = `path-suggestions-${++pathAutocompleteCounter}`;
+  input.setAttribute("autocomplete", "off");
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-expanded", "false");
+  input.setAttribute("aria-controls", menu.id);
+
+  let timer = null;
+  let requestSeq = 0;
+  let items = [];
+  let active = -1;
+
+  const closeMenu = () => {
+    clearTimeout(timer);
+    requestSeq += 1;
+    menu.classList.add("hidden");
+    clear(menu);
+    items = [];
+    active = -1;
+    input.setAttribute("aria-expanded", "false");
+  };
+
+  const renderMenu = () => {
+    clear(menu);
+    if (!items.length) {
+      menu.classList.add("hidden");
+      input.setAttribute("aria-expanded", "false");
+      active = -1;
+      return;
+    }
+    menu.classList.remove("hidden");
+    input.setAttribute("aria-expanded", "true");
+    items.forEach((entry, index) => {
+      menu.append(el("button", {
+        class: `path-suggestion ${index === active ? "active" : ""}`,
+        type: "button",
+        role: "option",
+        title: entry.path,
+        onmousedown: (event) => event.preventDefault(),
+        onclick: () => chooseSuggestion(index),
+      },
+        iconSvg("folder", 14),
+        el("span", { class: "path-suggestion-name", text: entry.name }),
+        el("span", { class: "path-suggestion-path", text: entry.path }),
+      ));
+    });
+  };
+
+  const chooseSuggestion = (index) => {
+    const entry = items[index];
+    if (!entry) return;
+    input.value = entry.path;
+    closeMenu();
+    if (typeof options.onSelect === "function") options.onSelect(entry);
+    else input.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+
+  const fetchSuggestions = async () => {
+    const value = input.value;
+    if (!value.trim()) {
+      closeMenu();
+      return;
+    }
+    const { dir, prefix } = splitPathForAutocomplete(value);
+    const seq = ++requestSeq;
+    try {
+      const data = await api(`/api/directories?path=${encodeURIComponent(dir)}`);
+      if (seq !== requestSeq || document.activeElement !== input) return;
+      const needle = prefix.toLowerCase();
+      items = (data.entries || [])
+        .filter((entry) => entry.name.toLowerCase().startsWith(needle))
+        .slice(0, 12);
+      active = -1;
+      renderMenu();
+    } catch {
+      if (seq === requestSeq) {
+        items = [];
+        active = -1;
+        renderMenu();
+      }
+    }
+  };
+
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    if (!input.value.trim()) {
+      closeMenu();
+      return;
+    }
+    if (items.length) {
+      active = -1;
+      items = [];
+      renderMenu();
+    }
+    timer = setTimeout(fetchSuggestions, 110);
+  });
+
+  input.addEventListener("keydown", (event) => {
+    const open = !menu.classList.contains("hidden") && items.length > 0;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (!open) {
+        clearTimeout(timer);
+        fetchSuggestions();
+        return;
+      }
+      active = (active + 1) % items.length;
+      renderMenu();
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      if (!open) return;
+      event.preventDefault();
+      active = active <= 0 ? items.length - 1 : active - 1;
+      renderMenu();
+      return;
+    }
+    if (event.key === "Tab" && open && active >= 0) {
+      event.preventDefault();
+      chooseSuggestion(active);
+      return;
+    }
+    if (event.key === "Enter") {
+      if (open && active >= 0) {
+        event.preventDefault();
+        chooseSuggestion(active);
+        return;
+      }
+      closeMenu();
+      if (typeof options.onEnter === "function") {
+        event.preventDefault();
+        options.onEnter(input.value.trim());
+      }
+      return;
+    }
+    if (event.key === "Escape" && open) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu();
+    }
+  });
+
+  input.addEventListener("blur", () => {
+    setTimeout(() => {
+      if (document.activeElement !== input) closeMenu();
+    }, 120);
+  });
 }
 
-/* ------------------------------------------------------------------ */
-/* Plan list                                                           */
-/* ------------------------------------------------------------------ */
+function openFolderPicker({ target, mode = "save", flowKind = null, currentPath = null, reason = "", fieldInputId = null } = {}) {
+  const id = target === "archive" ? "archive" : "landing";
+  const returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  state.folderPicker = {
+    target: id,
+    mode,
+    flowKind,
+    fieldInputId,
+    data: null,
+    path: currentPath || "",
+    loading: false,
+    seq: 0,
+    returnFocus,
+  };
+  $("folder-picker-title").textContent = id === "archive" ? "Choose archive folder" : "Choose landing folder";
+  $("folder-picker-reason").textContent = reason || (id === "archive"
+    ? "Choose the folder where sorted files are stored."
+    : "Choose the folder where new photos and videos arrive.");
+  setFolderPickerError("");
+  $("folder-path-input").value = "";
+  $("folder-selected-path").textContent = "—";
+  clear($("folder-list"));
+  $("folder-up").disabled = true;
+  $("folder-choose").disabled = true;
+  $("folder-choose").textContent = "Choose this folder";
+  $("folder-picker").classList.remove("hidden");
+  const startPath = currentPath || folderPathFor(id);
+  loadFolderPicker(startPath, { initial: true });
+  setTimeout(() => $("folder-path-input")?.focus(), 30);
+}
 
-function renderPlanList() {
-  const list = $("plan-list");
+function closeFolderPicker({ restoreFocus = true } = {}) {
+  const ctx = state.folderPicker;
+  $("folder-picker")?.classList.add("hidden");
+  state.folderPicker = null;
+  if ($("folder-list")) clear($("folder-list"));
+  if (restoreFocus && ctx?.returnFocus && document.contains(ctx.returnFocus)) {
+    try { ctx.returnFocus.focus({ preventScroll: true }); } catch { /* ignore */ }
+  }
+}
+
+function restorePickerFocus(target) {
+  const candidates = [
+    document.querySelector(`.storage-card[data-folder="${target}"] .storage-change`),
+    $("options-button"),
+    document.querySelector(".nav-item.active"),
+  ];
+  for (const node of candidates) {
+    if (node && document.contains(node)) {
+      try { node.focus({ preventScroll: true }); } catch { /* ignore */ }
+      return;
+    }
+  }
+}
+
+function setFolderPickerError(message) {
+  const node = $("folder-picker-error");
+  if (!node) return;
+  node.textContent = message || "";
+  node.classList.toggle("hidden", !message);
+}
+
+async function loadFolderPicker(path, { initial = false } = {}) {
+  const ctx = state.folderPicker;
+  if (!ctx) return;
+  const requested = String(path ?? "").trim();
+  ctx.seq += 1;
+  const seq = ctx.seq;
+  ctx.loading = true;
+  setFolderPickerError("");
+  const list = $("folder-list");
   clear(list);
-  $("plan-count").textContent = String(state.plans.length);
-  const query = state.search.toLowerCase();
-  const plans = query
-    ? state.plans.filter((p) => `${p.batch_id} ${p.kind} ${p.status} ${p.landing_zone} ${p.archive_root}`.toLowerCase().includes(query))
-    : state.plans;
-  if (!plans.length) {
-    list.append(el("div", { class: "plan-list-empty", text: state.plans.length ? "No plans match the search." : "No plans yet. Analyze the landing zone to create one." }));
+  list.append(el("div", { class: "folder-empty", text: "Loading folders…" }));
+  $("folder-choose").disabled = true;
+
+  const applyData = (data) => {
+    if (state.folderPicker !== ctx || seq !== ctx.seq) return false;
+    ctx.data = data;
+    ctx.path = data.path || requested;
+    ctx.loading = false;
+    $("folder-path-input").value = ctx.path;
+    $("folder-selected-path").textContent = ctx.path || "—";
+    $("folder-up").disabled = !data.parent;
+    $("folder-up").title = data.parent ? `Up to ${data.parent}` : "No parent folder";
+    renderFolderCrumbs(ctx.path);
+    renderFolderList(data.entries || []);
+    $("folder-choose").disabled = !ctx.path;
+    return true;
+  };
+
+  try {
+    const query = requested ? `?path=${encodeURIComponent(requested)}` : "";
+    const data = await api(`/api/directories${query}`);
+    if (state.folderPicker !== ctx || seq !== ctx.seq) return;
+    applyData(data);
+  } catch (err) {
+    if (state.folderPicker !== ctx || seq !== ctx.seq) return;
+    ctx.loading = false;
+    if (initial && requested) {
+      try {
+        const fallback = await api("/api/directories");
+        if (state.folderPicker !== ctx || seq !== ctx.seq) return;
+        applyData(fallback);
+        setFolderPickerError(`Could not open ${requested}. Showing ${fallback.path || "the home folder"} instead.`);
+        return;
+      } catch { /* fall through to error below */ }
+    }
+    setFolderPickerError(err.message || "Could not read this folder.");
+    if (ctx.data) {
+      $("folder-path-input").value = ctx.path || "";
+      renderFolderList(ctx.data.entries || []);
+      $("folder-choose").disabled = !ctx.path;
+    } else {
+      clear(list);
+      list.append(el("div", { class: "folder-empty", text: "Unable to list folders here." }));
+    }
+    renderFolderCrumbs(ctx.path || "");
+  }
+}
+
+function renderFolderCrumbs(path) {
+  const box = clear($("folder-crumbs"));
+  let normalized = String(path || "").replace(/\\/g, "/");
+  if (normalized.length > 1) normalized = normalized.replace(/\/+$/, "");
+  if (!normalized) return;
+  if (normalized === "/") {
+    box.append(el("button", { class: "folder-crumb", type: "button", title: "/", onclick: () => loadFolderPicker("/"), text: "/" }));
     return;
   }
-  for (const plan of plans) {
-    const active = state.selectedBatch === plan.batch_id;
-    list.append(el("button", { class: `plan-item ${active ? "selected" : ""}`, onclick: () => selectPlan(plan.batch_id), title: plan.batch_id },
-      el("div", { class: "plan-line" },
-        el("span", { class: `plan-dot ${statusClass(plan.status)}` }),
-        el("span", { class: "plan-name", text: shortId(plan.batch_id) }),
-        el("span", { class: `plan-kind ${plan.kind === "archive_dedup" ? "archive" : ""}`, text: plan.kind === "archive_dedup" ? "archive" : "landing" }),
-      ),
-      el("div", { class: "plan-meta" },
-        el("span", { text: statusLabel(plan.status) }),
-        el("span", { text: `${plan.summary?.items || 0} items` }),
-        (plan.summary?.pending || 0) > 0 ? el("span", { class: "warn-text", text: `${plan.summary.pending} pending` }) : null,
-        el("span", { class: "right", text: relativeDate(plan.updated_at || plan.created_at) }),
-      ),
+  const isUnix = normalized.startsWith("/");
+  const parts = normalized.split("/").filter(Boolean);
+  let built = isUnix ? "/" : "";
+  const crumbs = [];
+  if (isUnix) crumbs.push({ label: "/", path: "/" });
+  for (const part of parts) {
+    if (!built) built = part;
+    else if (built.endsWith("/")) built = `${built}${part}`;
+    else built = `${built}/${part}`;
+    crumbs.push({ label: part, path: built });
+  }
+  crumbs.forEach((crumb, index) => {
+    if (index > 0) box.append(el("span", { class: "folder-crumb-sep", text: "›" }));
+    box.append(el("button", {
+      class: "folder-crumb",
+      type: "button",
+      title: crumb.path,
+      onclick: () => loadFolderPicker(crumb.path),
+      text: crumb.label,
+    }));
+  });
+}
+
+function renderFolderList(entries) {
+  const list = clear($("folder-list"));
+  if (!entries.length) {
+    list.append(el("div", { class: "folder-empty", text: "No subfolders here. You can still choose this folder." }));
+    return;
+  }
+  for (const entry of entries) {
+    list.append(el("button", {
+      class: "folder-entry",
+      type: "button",
+      role: "option",
+      title: entry.path,
+      onclick: () => loadFolderPicker(entry.path),
+    },
+      iconSvg("folder", 15),
+      el("span", { class: "folder-name", text: entry.name }),
     ));
+  }
+}
+
+async function saveFolderPath(target, path) {
+  const fresh = await api("/api/settings");
+  const settings = fresh?.settings || state.settings;
+  if (!settings) throw new Error("Settings are unavailable.");
+  const payload = structuredClone(settings);
+  if (!payload.paths || typeof payload.paths !== "object") payload.paths = {};
+  const key = target === "archive" ? "archive_root" : "landing_zone";
+  payload.paths[key] = path;
+  const result = await api("/api/settings", { method: "PUT", body: payload });
+  state.settings = result?.settings || payload;
+  state.settingsMeta = { ...(state.settingsMeta || {}), ...(fresh || {}), ...(result || {}) };
+  await loadConfig();
+  await Promise.allSettled([
+    loadStorage(),
+    loadSettings(),
+    loadPlans(),
+    loadJobs({ render: false }),
+    refreshHistory({ render: false }),
+  ]);
+  updateHeader();
+  return state.settings;
+}
+
+async function chooseFolder() {
+  const ctx = state.folderPicker;
+  if (!ctx || ctx.loading) return;
+  const chosen = ctx.path || $("folder-path-input").value.trim();
+  if (!chosen) {
+    setFolderPickerError("Choose a folder first.");
+    return;
+  }
+  if (ctx.mode === "field") {
+    const input = (ctx.fieldInputId && document.getElementById(ctx.fieldInputId))
+      || document.querySelector(`[data-setting-path="paths.${ctx.target === "archive" ? "archive_root" : "landing_zone"}"]`);
+    if (input) {
+      input.value = chosen;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    toast(`${ctx.target === "archive" ? "Archive" : "Landing"} folder selected. Save settings to apply.`);
+    closeFolderPicker();
+    return;
+  }
+  const button = $("folder-choose");
+  if (button) { button.disabled = true; button.textContent = "Applying…"; }
+  setFolderPickerError("");
+  const flowKind = ctx.flowKind;
+  const target = ctx.target;
+  try {
+    await saveFolderPath(target, chosen);
+    closeFolderPicker({ restoreFocus: false });
+    toast(`${target === "archive" ? "Archive" : "Landing"} folder updated.`);
+    if (state.view === "runs") renderCurrentView();
+    else if (state.view === "settings") renderSettings();
+    if (flowKind) {
+      const s = state.storage;
+      const hasMedia = s ? (target === "archive" ? s.archive_has_media : s.landing_has_media) : true;
+      if (hasMedia) {
+        await startAnalysis(flowKind, { skipStorageCheck: true });
+      } else {
+        const label = target === "archive" ? "Archive" : "Landing";
+        toast(`${label} folder has no photos or videos yet. Add media or choose another folder, then run again.`);
+      }
+    }
+    restorePickerFocus(target);
+  } catch (err) {
+    setFolderPickerError(err.message || "Could not save folder.");
+    toast(err.message || "Could not save folder.", true);
+    if (button) { button.disabled = false; button.textContent = "Choose this folder"; }
+  }
+}
+
+/* Active jobs / session activity -------------------------------------- */
+
+function renderActiveJobsContent() {
+  const active = state.jobs.filter(isActiveJob);
+  if (!active.length) return null;
+  return el("section", { class: "panel active-jobs-panel" },
+    el("div", { class: "panel-head" },
+      el("div", null,
+        el("h3", { text: "In progress" }),
+        el("p", { text: "Active job progress for this session. Jobs run one at a time." }),
+      ),
+    ),
+    el("div", { class: "jobs-list" }, ...active.map((job) => renderJobCard(job, true))),
+  );
+}
+
+function renderActiveJobsRegion() {
+  const region = $("active-jobs-region");
+  if (!region) return;
+  clear(region);
+  const content = renderActiveJobsContent();
+  if (content) region.append(content);
+}
+
+function renderSessionActivityContent() {
+  const finished = state.jobs
+    .filter((job) => !isActiveJob(job))
+    .sort((a, b) => (Date.parse(b.finished_at || b.created_at || 0) || 0) - (Date.parse(a.finished_at || a.created_at || 0) || 0));
+  if (!finished.length) return null;
+  const details = el("details", { class: "panel session-activity" },
+    el("summary", null,
+      el("span", { text: "Session activity" }),
+      el("span", { class: "muted tiny", text: `${finished.length} finished job${finished.length === 1 ? "" : "s"}` }),
+    ),
+  );
+  const body = el("div", { class: "activity-list session-activity-body" });
+  for (const job of finished.slice(0, 25)) {
+    const planExists = job.plan_id && state.plans.some((p) => p.batch_id === job.plan_id);
+    body.append(el("div", { class: "activity-row" },
+      el("span", { class: `status-dot ${job.status === "succeeded" ? "ok" : job.status === "failed" ? "bad" : ""}` }),
+      el("div", { class: "activity-copy" },
+        el("div", { class: "activity-title row gap wrap" },
+          el("span", { text: job.kind.replaceAll("_", " ") }),
+          el("span", { class: `pill ${statusClass(job.status)}`, text: job.status }),
+        ),
+        el("div", { class: "activity-sub", text: job.error || job.message || job.stage }),
+      ),
+      planExists ? el("button", { class: "btn tiny ghost", type: "button", onclick: () => selectPlan(job.plan_id), text: shortId(job.plan_id) }) : null,
+      el("span", { class: "muted tiny", text: relativeDate(job.finished_at || job.created_at) }),
+    ));
+  }
+  details.append(body);
+  return details;
+}
+
+function renderSessionActivityRegion() {
+  const region = $("session-activity-region");
+  if (!region) return;
+  const openWas = !!region.querySelector("details")?.open;
+  clear(region);
+  const content = renderSessionActivityContent();
+  if (content) {
+    if (openWas) content.setAttribute("open", "");
+    region.append(content);
+  }
+}
+
+/* Current / past plan focus ------------------------------------------ */
+
+function renderRunFocus(container) {
+  const summary = shownPlanSummary();
+  const pastSelected = !!summary && isPastPlanStatus(summary.status);
+  const activeJobs = state.jobs.filter(isActiveJob);
+  const current = currentPlanSummary();
+  clear(container);
+  container.className = "run-focus";
+  container.append(el("div", { class: "run-focus-head" },
+    el("div", { class: "run-focus-copy" },
+      el("div", { class: "run-focus-kicker", text: pastSelected ? "Past run" : "Current run" }),
+      el("h2", { text: pastSelected ? "Past run" : "Current run" }),
+      el("p", { class: "muted small", text: pastSelected
+        ? "Read-only view of an earlier run. Review decisions are locked; rollback and reopen remain available where applicable."
+        : "Review and correct the proposed plan before approving it. Analysis never moves files." }),
+    ),
+    el("div", { class: "row gap wrap" },
+      pastSelected && current ? el("button", { class: "btn secondary tiny", type: "button", onclick: showCurrentRun, text: "Back to current run" }) : null,
+      pastSelected ? el("button", { class: "btn ghost tiny", type: "button", onclick: showCurrentRun, text: "Close past run" }) : null,
+    ),
+  ));
+
+  if (!summary) {
+    if (activeJobs.length) {
+      container.append(el("div", { class: "panel empty-run-state compact" },
+        el("div", { class: "empty-state" },
+          el("h2", { text: "Waiting for the active job" }),
+          el("p", { text: "The new plan will appear here as soon as the analysis completes." }),
+        ),
+      ));
+    } else {
+      container.append(el("div", { class: "panel empty-run-state" },
+        el("div", { class: "empty-state" },
+          el("h2", { text: "Nothing waiting for review" }),
+          el("p", { text: "Analyze the landing folder to import new media, or scan the archive for duplicates. Analysis is read-only; nothing moves until you approve a plan." }),
+          el("div", { class: "row gap wrap empty-actions" },
+            el("button", { class: "btn primary", type: "button", onclick: () => startAnalysis("landing"), text: "Analyze landing" }),
+            el("button", { class: "btn secondary", type: "button", onclick: () => startAnalysis("archive"), text: "Scan archive" }),
+          ),
+        ),
+      ));
+    }
+    return;
+  }
+
+  const target = summary.batch_id;
+  if (!state.plan || state.plan.batch_id !== target) {
+    syncDisplayedPlan({ render: false }).then((plan) => {
+      if (plan && state.plan?.batch_id === target && state.view === "runs" && $("run-focus")) {
+        renderReview();
+      } else if (!plan && state.view === "runs" && $("run-focus")) {
+        const loading = $("run-focus").querySelector(".empty-run-state .empty-state");
+        if (loading) loading.textContent = "Could not load this plan. Try Refresh.";
+      }
+    });
+    container.append(el("div", { class: "panel empty-run-state compact" }, el("div", { class: "empty-state", text: "Loading plan…" })));
+    return;
+  }
+  container.append(renderReviewContent(state.plan, { past: pastSelected }));
+  setupPlannedTreeAutoExpand();
+}
+
+/* Past runs / run records -------------------------------------------- */
+
+function combinedPastEntries() {
+  const pastPlans = new Map(state.plans.filter((p) => isPastPlanStatus(p.status)).map((p) => [p.batch_id, p]));
+  const runMap = new Map(state.runs.filter((r) => r.status !== "executing").map((r) => [r.batch_id, r]));
+  const ids = new Set([...pastPlans.keys(), ...runMap.keys()]);
+  const query = state.search.toLowerCase();
+  const entries = [];
+  for (const batchId of ids) {
+    const plan = pastPlans.get(batchId) || null;
+    const run = runMap.get(batchId) || null;
+    if (!plan && !run) continue;
+    const kind = plan ? plan.kind : "run";
+    const hay = [
+      batchId, kind, plan?.status, run?.status, run?.mode,
+      plan?.landing_zone, plan?.archive_root, run?.archive_root,
+    ].filter(Boolean).join(" ").toLowerCase();
+    if (query && !hay.includes(query)) continue;
+    const status = run?.status || plan?.status || "completed";
+    const dateValue = [run?.updated_at, run?.created_at, plan?.updated_at, plan?.created_at]
+      .filter(Boolean)
+      .sort((a, b) => (Date.parse(b) || 0) - (Date.parse(a) || 0))[0] || null;
+    const items = run?.items ?? plan?.summary?.items ?? 0;
+    const failures = run?.failures ?? 0;
+    entries.push({ batchId, plan, run, kind, status, dateValue, items, failures });
+  }
+  entries.sort((a, b) => (Date.parse(b.dateValue || 0) || 0) - (Date.parse(a.dateValue || 0) || 0));
+  return entries;
+}
+
+function renderPastRunRow(entry) {
+  const selected = state.selectedBatch === entry.batchId || state.run?.batch_id === entry.batchId;
+  const mainOnClick = () => {
+    if (entry.plan) selectPlan(entry.batchId, { scroll: true });
+    else openRunRecord(entry.batchId);
+  };
+  const kindLabel = entry.plan ? planKindLabel(entry.plan.kind) : "run record";
+  const kindClass = entry.plan ? entry.plan.kind : "neutral";
+  const metaBits = [`${entry.items} item${entry.items === 1 ? "" : "s"}`];
+  if (entry.failures > 0) metaBits.push(`${entry.failures} failure${entry.failures === 1 ? "" : "s"}`);
+  return el("div", { class: `past-run-row ${selected ? "selected" : ""}` },
+    el("button", { class: "past-run-main", type: "button", title: entry.batchId, onclick: mainOnClick },
+      el("span", { class: `pill ${kindClass}`, text: kindLabel }),
+      el("span", { class: "past-run-id", text: shortId(entry.batchId) }),
+      el("span", { class: `pill ${statusClass(entry.status)}`, text: statusLabel(entry.status) }),
+      el("span", { class: "past-run-date", title: fmtDate(entry.dateValue), text: relativeDate(entry.dateValue) || "—" }),
+      el("span", { class: "past-run-meta" }, ...metaBits.map((text) => el("span", { text }))),
+    ),
+    entry.plan && entry.run ? el("button", {
+      class: "btn tiny ghost past-run-record",
+      type: "button",
+      onclick: (event) => { event.stopPropagation(); openRunRecord(entry.batchId); },
+      text: "Run record",
+    }) : null,
+  );
+}
+
+function renderPastRuns(container) {
+  clear(container);
+  container.className = "panel past-runs";
+  const entries = combinedPastEntries();
+  container.append(el("div", { class: "panel-head" },
+    el("div", null,
+      el("h3", { text: "Past runs" }),
+      el("p", { text: "Completed, declined, and rolled-back plans, plus durable run records." }),
+    ),
+    el("span", { class: "muted small", text: `${entries.length} shown` }),
+  ));
+  if (state.run) container.append(renderRunDetail(state.run));
+  const list = el("div", { class: "past-runs-list" });
+  if (!entries.length) {
+    list.append(el("div", { class: "empty-state compact", text: state.search
+      ? "No past runs match the search."
+      : "No past runs yet. Completed or declined plans and durable run records land here." }));
+  }
+  for (const entry of entries) list.append(renderPastRunRow(entry));
+  container.append(list);
+}
+
+function renderPastRunsRegion() {
+  const past = $("past-runs");
+  if (past) renderPastRuns(past);
+}
+
+async function openRunRecord(batchId) {
+  try {
+    state.run = await api(`/api/runs/${encodeURIComponent(batchId)}`);
+    if (state.view !== "runs") {
+      state.view = "runs";
+      applyViewChrome("runs");
+      window.history.replaceState(null, "", "#view=runs");
+      renderCurrentView();
+    } else if ($("past-runs")) {
+      renderPastRuns($("past-runs"));
+    } else {
+      renderCurrentView();
+    }
+    requestAnimationFrame(() => $("run-detail")?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+  } catch (err) {
+    toast(err.message, true);
   }
 }
 
@@ -843,18 +1524,13 @@ function renderActionPreview(plan) {
   let copyCount = 0;
   let moveCount = 0;
   let bytes = 0;
-  const folders = new Map();
   for (const item of actionable) {
     const cluster = clusterById.get(item.cluster_id);
     const mode = item.overrides?.transfer_mode || cluster?.transfer_mode || item.transfer_mode || plan.default_transfer_mode || "copy";
     if (mode === "move") moveCount++;
     else copyCount++;
     bytes += item.size_bytes || 0;
-    const parts = relativeTarget(item.target_path).split(/[\\/]/).filter(Boolean);
-    const folder = parts.slice(0, -1).join("/") || "(archive root)";
-    folders.set(folder, (folders.get(folder) || 0) + 1);
   }
-  const folderRows = [...folders.entries()].sort((a, b) => b[1] - a[1]);
   const actionBits = [];
   if (copyCount) actionBits.push(`copy ${copyCount}`);
   if (moveCount) actionBits.push(`move ${moveCount}`);
@@ -863,11 +1539,14 @@ function renderActionPreview(plan) {
     : actionable.length
       ? `${actionBits.join(" + ")} ${actionable.length} file(s) (${fmtBytes(bytes)})`
       : "Nothing will be transferred";
-  const examples = actionable.slice(0, 3).map((item) => el("div", { class: "preview-row" },
-    el("span", { class: "mono", text: item.relative_source || item.source_path }),
-    el("span", { class: "arrow", text: "→" }),
-    el("span", { class: "mono", title: item.target_path, text: relativeTarget(item.target_path) }),
-  ));
+  const denied = items.length - actionable.length;
+  const summaryItems = [
+    ["Action", action, false],
+    ["Items affected", `${actionable.length} of ${items.length}`, false],
+    ["Source", plan.landing_zone || "—", false],
+    ["Destination", plan.archive_root || "—", false],
+    ["Rollback", "Per-item ledger written; can be rolled back", true],
+  ];
   return el("section", { class: "panel action-preview" },
     el("div", { class: "panel-head" },
       el("div", null,
@@ -878,47 +1557,42 @@ function renderActionPreview(plan) {
       ),
       el("span", { class: "pill", text: plan.status === "draft" ? "preview" : statusLabel(plan.status) }),
     ),
-    el("div", { class: "action-preview-body" },
-      el("div", { class: "kv" },
-        kv("Action", action),
-        kv("Source", plan.landing_zone || "—"),
-        kv("Destination", plan.archive_root || "—"),
-        kv("Items affected", `${actionable.length} of ${items.length}`),
-        kv("Rollback", "Per-item ledger written; can be rolled back"),
+    el("div", { class: "action-preview-body single" },
+      el("div", { class: "action-summary-grid" },
+        ...summaryItems.map(([key, value, wide]) => el("div", { class: `action-summary-item ${wide ? "wide" : ""}` },
+          el("span", { class: "k", text: key }),
+          el("span", { class: "v", text: value }),
+        )),
       ),
-      el("div", null,
-        el("div", { class: "preview-label", text: `Destination folders (${folderRows.length})` }),
-        el("div", { class: "preview-folders" },
-          ...folderRows.slice(0, 6).map(([folder, count]) => el("div", { class: "preview-folder" },
-            el("span", { class: "mono", text: folder }), el("span", { class: "muted", text: `${count}` }),
-          )),
-          folderRows.length > 6 ? el("div", { class: "muted tiny", text: `+${folderRows.length - 6} more in the destination tree` }) : null,
+      el("div", { class: "planned-tree-panel" },
+        el("div", { class: "preview-label", text: plan.kind === "archive_dedup" ? "Planned quarantine structure" : "Planned folder structure" }),
+        el("div", { class: "planned-tree-meta" },
+          el("span", { text: `${actionable.length} file${actionable.length === 1 ? "" : "s"} organized` }),
+          denied > 0 ? el("span", { text: `· ${denied} denied excluded` }) : null,
         ),
-        examples.length ? el("div", { class: "preview-examples" },
-          el("div", { class: "preview-label", text: "Example file changes" }),
-          ...examples,
-        ) : null,
+        renderTargetTree(plan),
       ),
     ),
   );
 }
 
+function metric(label, value, hint, cls = "") {
+  return el("div", { class: `metric ${cls}` },
+    el("div", { class: "metric-value", text: String(value ?? 0) }),
+    el("div", { class: "metric-label", text: label }),
+    hint ? el("div", { class: "metric-hint", text: hint }) : null,
+  );
+}
+
 function renderReview() {
-  const box = $("view-review");
-  clear(box);
-  if (!state.plan) {
-    box.append(el("div", { class: "empty-state" },
-      el("h2", { text: "No plan selected" }),
-      el("p", { text: "Choose a plan from the sidebar, or run an analysis. Commit 1 is read-only; nothing is moved until you approve the plan and execute it." }),
-      el("div", { class: "row gap", style: "justify-content:center;margin-top:1rem" },
-        el("button", { class: "btn primary", onclick: () => startAnalysis("landing"), text: "Analyze landing zone" }),
-        el("button", { class: "btn secondary", onclick: () => startAnalysis("archive"), text: "Scan archive for duplicates" }),
-      ),
-    ));
-    return;
-  }
-  const plan = state.plan;
-  const draft = plan.status === "draft";
+  if (state.view !== "runs") return;
+  const focus = $("run-focus");
+  if (!focus) { renderRuns(); return; }
+  renderRunFocus(focus);
+}
+
+function renderReviewContent(plan, { past = false } = {}) {
+  const box = el("div", { class: `review-content ${past ? "is-past" : ""}` });
   const summary = plan.summary || {};
   const stepState = workflowState(plan);
 
@@ -952,6 +1626,7 @@ function renderReview() {
   box.append(metrics);
   renderPlanWarnings(box, plan);
 
+  const visibleCountNode = el("span", { id: "visible-count", class: "muted small" });
   const toolbar = el("div", { class: "review-toolbar" },
     filterSelect("review-status", "Status", [["all", "All decisions"], ["pending", "Pending"], ["approved", "Approved"], ["denied", "Denied"]], state.filters.status, (value) => { state.filters.status = value; renderReview(); }),
     filterToggle("Low confidence", state.filters.low, (checked) => { state.filters.low = checked; renderReview(); }),
@@ -964,7 +1639,7 @@ function renderReview() {
     el("button", { class: "btn tiny ghost", onclick: () => { state.collapsedClusters = new Set((plan.clusters || []).map((c) => c.id)); renderReview(); }, text: "Collapse groups" }),
     el("button", { class: "btn tiny ghost", onclick: () => { state.selectedItems.clear(); renderReview(); }, text: "Clear" }),
     el("span", { class: "spacer" }),
-    el("span", { id: "visible-count", class: "muted small" }),
+    visibleCountNode,
   );
   box.append(toolbar);
   if (state.selectedItems.size) box.append(renderBulkBar());
@@ -981,26 +1656,21 @@ function renderReview() {
   for (const [clusterId, items] of groupItemsByUnknownCluster(plan)) {
     if (!(plan.clusters || []).some((c) => c.id === clusterId)) visibleCount += items.filter((i) => itemPassesFilters(i, null)).length;
   }
-  $("visible-count").textContent = `${visibleCount} of ${plan.items?.length || 0} items visible`;
+  visibleCountNode.textContent = `${visibleCount} of ${plan.items?.length || 0} items visible`;
 
-  const treePanel = el("section", { class: "panel" },
-    el("div", { class: "panel-head" },
-      el("div", null, el("h3", { text: "Destination tree" }), el("p", { text: plan.kind === "archive_dedup" ? "Approved duplicates move into quarantine; keepers stay in place." : "Proposed archive layout for non-denied items." })),
-      el("span", { class: "small muted", text: `${plan.items.filter((i) => i.decision !== "denied").length} destinations` }),
-    ),
-    renderTargetTree(plan),
-  );
   const focusPanel = el("section", { class: "panel" },
     el("div", { class: "panel-head" }, el("div", null, el("h3", { text: "Review focus" }), el("p", { text: "Low-confidence groups and inferred evidence first." }))),
     renderFocus(plan),
   );
-  box.append(el("details", { class: "plan-details" },
-    el("summary", null,
-      el("span", { text: "Destination tree & review focus" }),
-      el("span", { class: "muted tiny", text: `${summary.clusters || 0} groups · ${summary.items || 0} items` }),
-    ),
-    el("div", { class: "review-grid" }, treePanel, focusPanel),
-  ));
+  if ((plan.clusters || []).length || (plan.items || []).length) {
+    box.append(el("details", { class: "plan-details" },
+      el("summary", null,
+        el("span", { text: "Review focus" }),
+        el("span", { class: "muted tiny", text: `${summary.low_confidence_clusters || 0} low-confidence group(s) · ${summary.duplicates || 0} duplicate(s)` }),
+      ),
+      focusPanel,
+    ));
+  }
 
   let renderedClusters = 0;
   for (const cluster of ordered) {
@@ -1022,6 +1692,14 @@ function renderReview() {
       el("p", { text: filtersActive() || state.search ? "Adjust the filters or clear the search." : (plan.warnings || []).join(" ") || "The analysis found no eligible media." }),
     ));
   }
+  return box;
+}
+
+function focusActiveJobs() {
+  if (!$("active-jobs-region")?.children.length) renderActiveJobsRegion();
+  const region = $("active-jobs-region");
+  if (region && region.children.length) region.scrollIntoView({ behavior: "smooth", block: "start" });
+  else toast("No active job is running. Refresh to check again.");
 }
 
 function workflowState(plan) {
@@ -1079,12 +1757,12 @@ function renderPlanActions(plan) {
     actions.push(el("label", { class: "check" }, mode), el("label", { class: "check" }, dry, " dry run"));
     actions.push(el("button", { class: "btn primary", onclick: executePlan, text: "Execute approved" }));
   } else if (plan.status === "executing") {
-    actions.push(el("button", { class: "btn secondary", onclick: () => setView("jobs"), text: "View running job" }));
+    actions.push(el("button", { class: "btn secondary", onclick: focusActiveJobs, text: "View running job" }));
   } else if (["completed", "partially_completed", "failed"].includes(plan.status)) {
     actions.push(el("button", { class: "btn danger", onclick: rollbackCurrent, text: "Rollback batch" }));
-    actions.push(el("button", { class: "btn secondary", onclick: () => { setView("history"); loadRun(plan.batch_id); }, text: "Open run record" }));
+    actions.push(el("button", { class: "btn secondary", onclick: () => openRunRecord(plan.batch_id), text: "Open run record" }));
   } else if (plan.status === "rolled_back") {
-    actions.push(el("button", { class: "btn secondary", onclick: () => { setView("history"); loadRun(plan.batch_id); }, text: "Open run record" }));
+    actions.push(el("button", { class: "btn secondary", onclick: () => openRunRecord(plan.batch_id), text: "Open run record" }));
   } else if (plan.status === "declined") {
     actions.push(el("button", { class: "btn primary", onclick: reopenPlan, text: "Reopen plan" }));
   }
@@ -1209,11 +1887,11 @@ async function bulkDecision(decision) {
       method: "POST",
       body: { item_ids: ids, decision },
     });
-    state.plan = updated;
+    applyPlanUpdate(updated);
     state.selectedItems.clear();
     toast(`${ids.length} item(s) ${decision === "approved" ? "approved" : "denied"}.`);
     await loadPlans();
-    renderReview();
+    renderCurrentView();
   } catch (err) {
     toast(`Bulk decision failed: ${err.message}`, true);
   } finally {
@@ -1456,9 +2134,9 @@ function updateSelectionUi() {
 }
 
 function renderTargetTree(plan) {
-  const box = el("div", { class: "tree" });
   const items = (plan.items || []).filter((item) => item.decision !== "denied");
-  if (!items.length) return el("div", { class: "empty-state", text: "No destinations yet." });
+  if (!items.length) return el("div", { class: "empty-state compact", text: "No destinations yet." });
+  const box = el("div", { class: "tree" });
   const root = { dirs: new Map(), count: 0 };
   for (const item of items) {
     const parts = relativeTarget(item.target_path).split(/[\\/]/).filter(Boolean);
@@ -1468,26 +2146,42 @@ function renderTargetTree(plan) {
     for (let i = 0; i < parts.length; i++) {
       const file = i === parts.length - 1;
       const key = parts[i] + (file ? "\u0000" : "");
-      if (!node.dirs.has(key)) node.dirs.set(key, { name: parts[i], dirs: new Map(), count: 0, file });
+      if (!node.dirs.has(key)) {
+        node.dirs.set(key, {
+          name: parts[i],
+          dirs: new Map(),
+          count: 0,
+          file,
+          path: file ? item.target_path : null,
+        });
+      }
       node = node.dirs.get(key);
       node.count++;
     }
   }
-  const ul = el("ul");
-  const walk = (node, parent, depth) => {
+  const rootPath = plan.archive_root || "";
+  const rootName = basename(rootPath) || "archive root";
+  box.append(el("div", { class: "tree-root", title: rootPath },
+    iconSvg("folder", 14),
+    el("span", { class: "tree-root-name", text: rootName }),
+    el("span", { class: "tree-root-path mono", text: rootPath }),
+    el("span", { class: "tree-root-count", text: `${items.length} file${items.length === 1 ? "" : "s"}` }),
+  ));
+  const ul = el("ul", { class: "tree-list" });
+  const walk = (node, parent) => {
     const entries = [...node.dirs.values()].sort((a, b) => (a.file - b.file) || a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (entry.file) {
-        parent.append(el("li", { class: "tree-file" },
-          el("span", { class: "node", text: "▤ " + entry.name }),
-          el("span", { class: "count", text: String(entry.count) }),
+        parent.append(el("li", { class: "tree-file", title: entry.path || entry.name },
+          el("span", { class: "tree-file-icon", "aria-hidden": "true", text: "▤" }),
+          el("span", { class: "node", text: entry.name }),
         ));
         continue;
       }
       const child = el("ul");
-      walk(entry, child, depth + 1);
-      parent.append(el("details", { open: depth < 1 },
-        el("summary", null,
+      walk(entry, child);
+      parent.append(el("details", { open: true },
+        el("summary", { title: `${entry.count} file${entry.count === 1 ? "" : "s"} in ${entry.name}` },
           el("span", { class: "node", text: entry.name }),
           el("span", { class: "count", text: String(entry.count) }),
         ),
@@ -1495,9 +2189,66 @@ function renderTargetTree(plan) {
       ));
     }
   };
-  walk(root, ul, 0);
+  walk(root, ul);
   box.append(ul);
   return box;
+}
+
+function setupPlannedTreeAutoExpand() {
+  const tree = document.querySelector(".planned-tree-panel .tree");
+  if (!tree || tree.dataset.autoExpand === "1") return;
+  tree.dataset.autoExpand = "1";
+  // On phones the tree shows at full height and scrolls with the page.
+  if (window.innerWidth <= 760) return;
+  const base = 420;
+  tree.style.maxHeight = `${base}px`;
+  const fullHeight = Math.min(Math.max(tree.scrollHeight, base), 2000);
+  if (fullHeight <= base + 2) return;
+
+  const meta = tree.closest(".planned-tree-panel")?.querySelector(".planned-tree-meta");
+  const btn = el("button", {
+    class: "tree-expand-btn",
+    type: "button",
+    title: "Expand or collapse the folder tree",
+    "aria-expanded": "false",
+    text: "Expand tree",
+  });
+  if (meta) meta.append(btn);
+
+  let current = base;
+  let growLockedUntil = 0;
+  const applyHeight = (next) => {
+    current = Math.max(base, Math.min(next, fullHeight));
+    tree.style.maxHeight = `${current}px`;
+    const expanded = current >= fullHeight - 2;
+    tree.classList.toggle("is-expanded", expanded);
+    btn.textContent = expanded ? "Collapse tree" : "Expand tree";
+    btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+  };
+  const growStep = () => {
+    if (current >= fullHeight - 2 || performance.now() < growLockedUntil) return false;
+    growLockedUntil = performance.now() + 240;
+    applyHeight(current + (window.innerWidth <= 760 ? 160 : 220));
+    return true;
+  };
+
+  btn.addEventListener("click", () => {
+    if (current >= fullHeight - 2) {
+      applyHeight(base);
+      tree.scrollTop = 0;
+    } else {
+      applyHeight(fullHeight);
+    }
+  });
+
+  tree.addEventListener("wheel", (event) => {
+    if (event.deltaY <= 0) return;
+    const atBottom = tree.scrollTop + tree.clientHeight >= tree.scrollHeight - 6;
+    if (atBottom && current < fullHeight - 2) {
+      event.preventDefault();
+      growStep();
+    }
+  }, { passive: false });
 }
 
 function relativeTarget(path) {
@@ -1550,6 +2301,29 @@ function scrollToCluster(clusterId) {
 /* Plan actions                                                        */
 /* ------------------------------------------------------------------ */
 
+function applyPlanUpdate(updated) {
+  state.plan = updated;
+  const index = state.plans.findIndex((p) => p.batch_id === updated.batch_id);
+  if (index >= 0) {
+    state.plans[index] = {
+      ...state.plans[index],
+      kind: updated.kind,
+      status: updated.status,
+      created_at: updated.created_at || state.plans[index].created_at,
+      updated_at: updated.updated_at || state.plans[index].updated_at,
+      landing_zone: updated.landing_zone,
+      archive_root: updated.archive_root,
+      summary: updated.summary || state.plans[index].summary,
+    };
+  }
+  updateBadges();
+}
+
+function afterPlanStateChange() {
+  if (state.selectedBatch) updateHashForView("runs");
+  renderCurrentView();
+}
+
 async function approvePlan() {
   const plan = state.plan;
   if (!plan) return;
@@ -1559,10 +2333,10 @@ async function approvePlan() {
   }
   try {
     const updated = await api(`/api/plans/${encodeURIComponent(plan.batch_id)}/approve`, { method: "POST", body: { approve_pending: false } });
-    state.plan = updated;
+    applyPlanUpdate(updated);
     toast("Plan approved. Commit 2 is now available.");
     await loadPlans();
-    renderReview();
+    afterPlanStateChange();
   } catch (err) { toast(err.message, true); }
 }
 
@@ -1576,10 +2350,10 @@ async function approveAll() {
   if (!confirm(message)) return;
   try {
     const updated = await api(`/api/plans/${encodeURIComponent(plan.batch_id)}/approve`, { method: "POST", body: { approve_pending: true } });
-    state.plan = updated;
+    applyPlanUpdate(updated);
     toast("All pending items approved; the plan is ready for Commit 2.");
     await loadPlans();
-    renderReview();
+    afterPlanStateChange();
   } catch (err) { toast(err.message, true); }
 }
 
@@ -1590,10 +2364,10 @@ async function declineRun() {
   if (!confirm(`Decline this entire run?\n\nThis marks all ${count} item(s) as denied. Nothing will be transferred, and the plan leaves the review queue.`)) return;
   try {
     const updated = await api(`/api/plans/${encodeURIComponent(plan.batch_id)}/decline`, { method: "POST", body: {} });
-    state.plan = updated;
+    applyPlanUpdate(updated);
     toast("Run declined. Nothing will be transferred.");
     await loadPlans();
-    renderReview();
+    afterPlanStateChange();
   } catch (err) { toast(err.message, true); }
 }
 
@@ -1603,10 +2377,10 @@ async function reopenPlan() {
   if (!confirm("Reopen this declined plan?\n\nAll items return to pending so you can review them again. Nothing has been transferred.")) return;
   try {
     const updated = await api(`/api/plans/${encodeURIComponent(plan.batch_id)}/reopen`, { method: "POST", body: {} });
-    state.plan = updated;
+    applyPlanUpdate(updated);
     toast("Plan reopened. Review the groups again.");
     await loadPlans();
-    renderReview();
+    afterPlanStateChange();
   } catch (err) { toast(err.message, true); }
 }
 
@@ -1620,8 +2394,10 @@ async function executePlan() {
   try {
     const job = await api(`/api/plans/${encodeURIComponent(plan.batch_id)}/execute`, { method: "POST", body: { mode, dry_run: dryRun } });
     toast(`${dryRun ? "Dry run" : "Execution"} started (${job.id}).`);
-    setView("jobs");
-    await loadJobs();
+    await loadJobs({ render: false });
+    await loadPlans();
+    renderCurrentView();
+    requestAnimationFrame(() => $("active-jobs-region")?.scrollIntoView({ behavior: "smooth", block: "start" }));
   } catch (err) { toast(err.message, true); }
 }
 
@@ -1636,8 +2412,9 @@ async function rollbackBatch(batchId) {
   try {
     const job = await api(`/api/runs/${encodeURIComponent(batchId)}/rollback`, { method: "POST", body: {} });
     toast(`Rollback started (${job.id}).`);
-    setView("jobs");
-    await loadJobs();
+    await loadJobs({ render: false });
+    renderCurrentView();
+    requestAnimationFrame(() => $("active-jobs-region")?.scrollIntoView({ behavior: "smooth", block: "start" }));
   } catch (err) { toast(err.message, true); }
 }
 
@@ -1646,10 +2423,7 @@ async function patchItem(plan, item, body) {
   state.busy = true;
   try {
     const updated = await api(`/api/plans/${encodeURIComponent(plan.batch_id)}/items/${encodeURIComponent(item.id)}`, { method: "PATCH", body });
-    state.plan = updated;
-    state.selectedBatch = updated.batch_id;
-    renderPlanList();
-    updateBadges();
+    applyPlanUpdate(updated);
     renderReview();
     toast("Item updated.");
     closeDetail();
@@ -1666,9 +2440,7 @@ async function patchCluster(clusterId, body) {
   state.busy = true;
   try {
     const updated = await api(`/api/plans/${encodeURIComponent(plan.batch_id)}/clusters/${encodeURIComponent(clusterId)}`, { method: "PATCH", body });
-    state.plan = updated;
-    renderPlanList();
-    updateBadges();
+    applyPlanUpdate(updated);
     renderReview();
     toast("Group updated.");
   } catch (err) {
@@ -1814,47 +2586,6 @@ function closeDetail() { $("detail").classList.add("hidden"); $("detail-body").r
 /* Jobs                                                               */
 /* ------------------------------------------------------------------ */
 
-function renderJobs() {
-  const box = $("view-jobs");
-  clear(box);
-  const running = state.jobs.filter(isActiveJob);
-  const failed = state.jobs.filter((j) => j.status === "failed");
-  const succeeded = state.jobs.filter((j) => j.status === "succeeded");
-  const query = state.search.toLowerCase();
-  const jobs = state.jobs.filter((job) => {
-    if (state.jobFilter === "running" && !running.includes(job)) return false;
-    if (state.jobFilter === "failed" && job.status !== "failed") return false;
-    if (state.jobFilter === "succeeded" && job.status !== "succeeded") return false;
-    if (state.jobFilter === "cancelled" && job.status !== "cancelled") return false;
-    if (!query) return true;
-    return `${job.kind} ${job.status} ${job.stage} ${job.message} ${job.error || ""} ${job.plan_id || ""}`.toLowerCase().includes(query);
-  });
-
-  box.append(el("div", { class: "page-head" },
-    el("div", null, el("h1", { text: "Jobs" }), el("p", { text: "Analysis, approved executions, and rollbacks for this server session. Job progress is in-memory; completed runs are durable under History." })),
-    el("div", { class: "row gap wrap" },
-      el("button", { class: "btn secondary", onclick: () => setView("overview"), text: "Overview" }),
-      el("button", { class: "btn ghost icon-only", onclick: loadJobs, title: "Refresh jobs" }, iconSvg("refresh", 15)),
-    ),
-  ));
-  box.append(el("div", { class: "metrics" },
-    metric("Running", running.length, "active jobs", running.length ? "warn" : "ok"),
-    metric("Succeeded", succeeded.length, "completed", "ok"),
-    metric("Failed", failed.length, "needs inspection", failed.length ? "bad" : ""),
-    metric("Total", state.jobs.length, "in this process", ""),
-  ));
-  const toolbar = el("div", { class: "section-toolbar" },
-    filterSelect("job-filter", "Filter", [["all", "All jobs"], ["running", "Running"], ["succeeded", "Succeeded"], ["failed", "Failed"], ["cancelled", "Cancelled"]], state.jobFilter, (value) => { state.jobFilter = value; renderJobs(); }),
-    el("span", { class: "spacer" }),
-    el("span", { class: "muted small", text: `${jobs.length} shown` }),
-  );
-  box.append(toolbar);
-  const list = el("div", { class: "jobs-list" });
-  if (!jobs.length) list.append(el("div", { class: "empty-state" }, el("h2", { text: state.jobs.length ? "No matching jobs" : "No jobs yet" }), el("p", { text: state.jobs.length ? "Adjust the filter or search." : "Start a landing analysis, archive scan, or approved execution." })));
-  for (const job of jobs) list.append(renderJobCard(job, running.includes(job)));
-  box.append(list);
-}
-
 function renderJobCard(job, active) {
   const total = Math.max(1, Number(job.total || 0));
   const done = Math.min(Number(job.done || 0), total);
@@ -1888,78 +2619,33 @@ function renderJobCard(job, active) {
 }
 
 /* ------------------------------------------------------------------ */
-/* History                                                            */
+/* Run detail                                                         */
 /* ------------------------------------------------------------------ */
 
-function renderHistory() {
-  const box = $("view-history");
-  clear(box);
-  const query = state.search.toLowerCase();
-  const runs = state.runs.filter((l) => !query || `${l.batch_id} ${l.status} ${l.mode} ${l.archive_root}`.toLowerCase().includes(query));
-  const failures = state.runs.filter((l) => l.failures > 0 || ["partially_completed", "failed"].includes(l.status)).length;
-  box.append(el("div", { class: "page-head" },
-    el("div", null, el("h1", { text: "Run history" }), el("p", { text: "Every approved execution writes a per-item manifest with source/destination paths, checksums, and status. Rollback verifies hashes before changing anything." })),
-    el("div", { class: "row gap wrap" },
-      el("button", { class: "btn ghost icon-only", onclick: refreshHistory, title: "Refresh runs" }, iconSvg("refresh", 15)),
-    ),
-  ));
-  box.append(el("div", { class: "metrics" },
-    metric("History", state.runs.length, "recorded batches", ""),
-    metric("Failures", failures, "failed/partial batches", failures ? "bad" : "ok"),
-    metric("Completed", state.runs.filter((l) => l.status === "completed").length, "clean executions", "ok"),
-    metric("Rolled back", state.runs.filter((l) => l.status === "rolled_back").length, "restored batches", ""),
-  ));
-  const layout = el("div", { class: "history-layout" });
-  const left = el("section", { class: "panel" },
-    el("div", { class: "panel-head" }, el("div", null, el("h3", { text: "Batches" }), el("p", { text: `${runs.length} matching run(s).` }))),
-  );
-  const list = el("div", { class: "history-list" });
-  if (!runs.length) list.append(el("div", { class: "empty-state", text: state.runs.length ? "No runs match the search." : "No runs yet. A run record is written only after approved execution." }));
-  for (const run of runs) {
-    list.append(el("button", { class: `history-item ${state.run?.batch_id === run.batch_id ? "selected" : ""}`, onclick: () => loadRun(run.batch_id) },
-      el("div", { class: "row gap wrap" }, el("span", { class: "history-name", text: shortId(run.batch_id) }), el("span", { class: `pill ${statusClass(run.status)}`, text: statusLabel(run.status) })),
-      el("div", { class: "history-meta" },
-        el("span", { text: `${run.items} items` }),
-        el("span", { text: run.mode }),
-        el("span", { text: `${run.failures} failures` }),
-        el("span", { class: "right", text: relativeDate(run.created_at) }),
-      ),
-    ));
-  }
-  left.append(list);
-  const right = el("section", { class: "panel" }, state.run ? renderRunDetail(state.run) : el("div", { class: "empty-state" }, el("h2", { text: "Select a run record" }), el("p", { text: "Inspect item-level checksums and rollback status." })));
-  layout.append(left, right);
-  box.append(layout);
-}
-
-async function loadRun(batchId) {
-  try {
-    state.run = await api(`/api/runs/${encodeURIComponent(batchId)}`);
-    if (state.view !== "history") setView("history");
-    else renderHistory();
-  } catch (err) { toast(err.message, true); }
-}
-
 function renderRunDetail(run) {
-  const wrapper = el("div");
-  wrapper.append(
-    el("div", { class: "panel-head" },
-      el("div", null,
+  const failures = (run.items || []).filter((entry) => entry.status === "failed").length;
+  const wrapper = el("section", { class: "run-detail-panel", id: "run-detail" },
+    el("div", { class: "panel-head run-detail-head" },
+      el("div", { style: "min-width:0" },
+        el("div", { class: "row gap wrap" },
+          el("span", { class: "pill neutral", text: "run record" }),
+          el("span", { class: `pill ${statusClass(run.status)}`, text: statusLabel(run.status) }),
+        ),
         el("h3", { text: run.batch_id }),
-        el("p", { text: `${run.mode} · ${run.status} · archive ${run.archive_root}` }),
+        el("p", { text: `${run.mode} · ${(run.items || []).length} item(s) · ${failures} failure(s) · archive ${run.archive_root}` }),
       ),
       el("div", { class: "row gap wrap" },
         ["completed", "partially_completed", "failed", "executing"].includes(run.status)
-          ? el("button", { class: "btn danger tiny", onclick: () => { if (confirm(`Rollback ${run.batch_id}?`)) rollbackBatch(run.batch_id); }, text: "Rollback" })
+          ? el("button", { class: "btn danger tiny", type: "button", onclick: () => { if (confirm(`Rollback ${run.batch_id}?\n\nCopies are deleted and moved files restored, each hash-verified before any change.`)) rollbackBatch(run.batch_id); }, text: "Rollback" })
           : null,
-        el("button", { class: "btn ghost tiny", onclick: () => { state.run = null; renderHistory(); }, text: "Close" }),
+        el("button", { class: "btn ghost tiny", type: "button", onclick: () => { state.run = null; renderPastRunsRegion(); }, text: "Close" }),
       ),
     ),
   );
   wrapper.append(el("div", { class: "table-wrap" },
     el("table", { class: "data" },
       el("thead", null, el("tr", null, ...["Item", "Source", "Destination", "Mode", "Status", "Checksum", "Error"].map((h) => el("th", { text: h })))),
-      el("tbody", null, ...run.items.map((entry) => el("tr", null,
+      el("tbody", null, ...(run.items || []).map((entry) => el("tr", null,
         el("td", { class: "mono", text: entry.item_id }),
         el("td", { class: "mono", title: entry.source_path, text: entry.source_path }),
         el("td", { class: "mono", title: entry.destination_path, text: entry.destination_path }),
@@ -2196,12 +2882,17 @@ const SETTING_ENUM_LABELS = {
 };
 
 const SETTINGS_FIELD_ORDER = {
-  paths: ["landing_zone", "create_archive_root"],
+  paths: ["landing_zone", "archive_root", "create_archive_root"],
   scan: ["extension_filter", "include_extensions", "exclude_extensions", "recursive", "ignore_hidden", "follow_symlinks", "settle_window_secs", "settle_max_wait_secs", "max_probe_concurrency"],
   clustering: ["event_gap_minutes", "visual_grouping", "visual_split_threshold", "visual_min_gap_seconds", "visual_bridge_threshold", "semantic_split_threshold", "semantic_bridge_threshold", "gap_hours", "spatial_split_km", "default_utc_offset_minutes", "extrapolate_time", "extrapolate_gps", "extrapolate_device", "neighbor_max_gap_minutes", "activity_confidence_threshold", "low_confidence_threshold", "min_cluster_size_for_confidence"],
+  folders: ["folder_template", "filename_template", "on_collision", "collision_suffix", "sanitize_max_segment_len"],
+  transfer: ["default_mode", "preserve_mtime", "require_all_items_decided", "verify_source_unchanged"],
+  dedupe: ["mode", "reimport_already_archived", "check_archive", "index_archive_on_first_run", "perceptual_threshold"],
+  archive_dedup: ["mode", "keeper", "perceptual_threshold", "max_perceptual_compare", "ignore_hidden", "quarantine_dir"],
   geocoding: ["enabled", "provider", "endpoint", "user_agent", "cache_ttl_days", "min_interval_ms"],
   localization: ["language"],
   archive_learning: ["enabled", "max_samples_per_folder", "max_index_per_run", "min_similarity", "min_embedding_similarity", "allow_scene_signature_fallback", "min_votes", "min_coverage", "override_geocoded"],
+  inference: ["backend", "visual_analysis", "device", "video_frames", "max_image_pixels", "onnx_model_path", "onnx_labels_path", "semantic_prompts_path", "onnx_mean", "onnx_std", "onnx_resize_shortest", "onnx_top_k", "onnx_output_size", "semantic_min_similarity", "semantic_logit_scale", "remote_url", "remote_api_key_env", "remote_timeout_secs"],
   metadata: ["write_back", "sidecar_xmp", "write_back_fields"],
   "notifications.ntfy": ["enabled", "server", "topic", "priority", "token_env", "notify_on_approval_required", "notify_on_job_complete", "notify_on_failure"],
 };
@@ -2262,10 +2953,39 @@ function applySettingDependencies() {
   }
 }
 
-function settingField(path, value) {
+const BASIC_FOLDER_PATHS = ["paths.landing_zone", "paths.archive_root"];
+const BASIC_EVERYDAY_PATHS = [
+  "transfer.default_mode",
+  "dedupe.mode",
+  "dedupe.reimport_already_archived",
+  "folders.folder_template",
+  "folders.filename_template",
+  "folders.on_collision",
+  "localization.language",
+  "inference.backend",
+  "inference.visual_analysis",
+  "geocoding.enabled",
+  "archive_learning.enabled",
+  "notifications.ntfy.enabled",
+  "notifications.ntfy.server",
+  "notifications.ntfy.topic",
+];
+const BASIC_SETTING_PATHS = new Set([...BASIC_FOLDER_PATHS, "paths.create_archive_root", ...BASIC_EVERYDAY_PATHS]);
+
+function readSettingPath(object, path) {
+  return String(path).split(".").reduce((node, key) => (node && typeof node === "object" ? node[key] : undefined), object);
+}
+
+function humanizeSection(section) {
+  const base = section.split(".").pop().replaceAll("_", " ");
+  return base.charAt(0).toUpperCase() + base.slice(1);
+}
+
+function settingField(path, value, { browseTarget = null } = {}) {
   const enumValues = SETTING_ENUMS[path];
   const inputId = `setting-${path.replaceAll(".", "-")}`;
-  const isWide = /(_template|remote_url|endpoint|user_agent|quarantine_dir|landing_zone|archive_root|work_dir|onnx_model_path)$/.test(path)
+  const isWide = !!browseTarget
+    || /(_template|remote_url|endpoint|user_agent|quarantine_dir|landing_zone|archive_root|work_dir|onnx_model_path)$/.test(path)
     || Array.isArray(value)
     || (typeof value === "string" && value.length > 42);
   let control;
@@ -2277,6 +2997,8 @@ function settingField(path, value) {
   } else if (typeof value === "boolean") {
     type = "boolean";
     control = el("input", { type: "checkbox", id: inputId, checked: value });
+    control.dataset.settingPath = path;
+    control.dataset.settingType = type;
     const hint = settingHint(path);
     return el("label", { class: `settings-bool ${hint ? "has-hint" : ""}`, for: inputId },
       control,
@@ -2290,15 +3012,48 @@ function settingField(path, value) {
     const display = Number.isInteger(value) ? value : Number(value.toFixed(4));
     control = el("input", { type: "number", id: inputId, value: display, step: Number.isInteger(value) ? "1" : "0.01" });
   } else if (Array.isArray(value)) {
-    type = "array";
+    const numeric = value.every((part) => typeof part === "number")
+      || /\.onnx_(mean|std)$/.test(path);
+    type = numeric ? "numbers" : "array";
     control = el("input", { type: "text", id: inputId, value: value.join(", "), spellcheck: "false" });
   } else {
     type = value === null ? "nullable" : "string";
-    control = el("input", { type: "text", id: inputId, value: value === null ? "" : value, placeholder: value === null ? "unset" : "", spellcheck: "false" });
+    control = el("input", {
+      type: "text",
+      id: inputId,
+      value: value === null || value === undefined ? "" : value,
+      placeholder: value === null ? "unset" : "",
+      spellcheck: "false",
+    });
   }
   control.dataset.settingPath = path;
   control.dataset.settingType = type;
   const hint = settingHint(path);
+  if (browseTarget) {
+    const inputWrap = el("div", { class: "path-input-wrap" }, control);
+    attachPathAutocomplete(control);
+    return el("div", { class: `settings-field settings-folder-field ${isWide ? "wide" : ""}` },
+      el("label", { class: "settings-field-label", for: inputId, text: settingLabel(path) }),
+      el("div", { class: "settings-input-row" },
+        inputWrap,
+        el("button", {
+          class: "btn tiny secondary settings-browse",
+          type: "button",
+          onclick: () => openFolderPicker({
+            target: browseTarget,
+            mode: "field",
+            fieldInputId: inputId,
+            currentPath: control.value,
+            reason: browseTarget === "archive"
+              ? "Choose the folder where sorted files are stored."
+              : "Choose the folder where new photos and videos arrive.",
+          }),
+          text: "Browse…",
+        }),
+      ),
+      hint ? el("span", { class: "settings-hint", text: hint }) : null,
+    );
+  }
   return el("label", { class: `settings-field ${isWide ? "wide" : ""}`, for: inputId },
     settingLabel(path),
     control,
@@ -2306,13 +3061,9 @@ function settingField(path, value) {
   );
 }
 
-function settingsSection(path, value, title, description) {
-  const panel = el("section", { class: "panel settings-panel" },
-    el("div", { class: "panel-head" }, el("div", null, el("h3", { text: title }), el("p", { text: description }))),
-  );
-  const grid = el("div", { class: "settings-fields" });
-  const order = SETTINGS_FIELD_ORDER[path] || [];
-  const entries = Object.entries(value).sort((a, b) => {
+function orderedSectionEntries(section, value) {
+  const order = SETTINGS_FIELD_ORDER[section] || [];
+  return Object.entries(value).sort((a, b) => {
     const ia = order.indexOf(a[0]);
     const ib = order.indexOf(b[0]);
     if (ia === -1 && ib === -1) return 0;
@@ -2320,29 +3071,113 @@ function settingsSection(path, value, title, description) {
     if (ib === -1) return -1;
     return ia - ib;
   });
-  for (const [key, fieldValue] of entries) {
-    grid.append(settingField(`${path}.${key}`, fieldValue));
+}
+
+function renderFoldersPanel(settings) {
+  const landing = readSettingPath(settings, "paths.landing_zone")
+    ?? state.config?.paths?.landing_zone
+    ?? state.health?.landing_zone
+    ?? "";
+  const archive = readSettingPath(settings, "paths.archive_root")
+    ?? state.config?.paths?.archive_root
+    ?? state.health?.archive_root
+    ?? "";
+  const createArchive = readSettingPath(settings, "paths.create_archive_root")
+    ?? state.config?.paths?.create_archive_root
+    ?? false;
+  return el("section", { class: "panel settings-panel settings-basic-panel" },
+    el("div", { class: "panel-head" },
+      el("div", null,
+        el("h3", { text: "Folders" }),
+        el("p", { text: "Where new files arrive and where your sorted archive lives." }),
+      ),
+    ),
+    el("div", { class: "settings-fields settings-fields-single" },
+      settingField("paths.landing_zone", landing, { browseTarget: "landing" }),
+      settingField("paths.archive_root", archive, { browseTarget: "archive" }),
+      settingField("paths.create_archive_root", createArchive),
+    ),
+  );
+}
+
+function renderEverydayPanel(settings) {
+  const grid = el("div", { class: "settings-fields" });
+  for (const path of BASIC_EVERYDAY_PATHS) {
+    const value = readSettingPath(settings, path);
+    if (value === undefined) continue;
+    grid.append(settingField(path, value));
   }
-  panel.append(grid);
-  return panel;
+  return el("section", { class: "panel settings-panel settings-basic-panel" },
+    el("div", { class: "panel-head" },
+      el("div", null,
+        el("h3", { text: "Everyday behavior" }),
+        el("p", { text: "The handful of options that matter most for importing, grouping, and notifications." }),
+      ),
+    ),
+    grid,
+  );
+}
+
+function orderedSettingSections(settings) {
+  const keys = Object.keys(SETTINGS_SECTIONS);
+  for (const key of Object.keys(settings || {})) {
+    if (key === "notifications" && settings[key] && typeof settings[key] === "object" && !Array.isArray(settings[key])) {
+      for (const sub of Object.keys(settings[key])) {
+        const dotted = `notifications.${sub}`;
+        if (!keys.includes(dotted)) keys.push(dotted);
+      }
+      continue;
+    }
+    if (!keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
+
+function renderAdvancedSettings(settings) {
+  const details = el("details", { class: "advanced-settings" },
+    el("summary", null,
+      el("span", { class: "advanced-settings-title", text: "Advanced settings" }),
+      el("span", { class: "muted tiny", text: "Scanning, grouping, inference, metadata, archive cleanup, and notification details." }),
+    ),
+  );
+  const body = el("div", { class: "advanced-settings-body" });
+  let count = 0;
+  for (const section of orderedSettingSections(settings)) {
+    const value = readSettingPath(settings, section);
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const entries = orderedSectionEntries(section, value)
+      .filter(([key]) => !BASIC_SETTING_PATHS.has(`${section}.${key}`));
+    if (!entries.length) continue;
+    const [title, description] = SETTINGS_SECTIONS[section] || [humanizeSection(section), "Additional advanced options."];
+    const sectionDetails = el("details", { class: "settings-section-details settings-panel", open: true, dataset: { section } },
+      el("summary", { class: "settings-section-summary" },
+        el("span", { class: "settings-section-title", text: title }),
+        el("span", { class: "settings-section-desc", text: description }),
+      ),
+    );
+    const grid = el("div", { class: "settings-fields" });
+    for (const [key, fieldValue] of entries) grid.append(settingField(`${section}.${key}`, fieldValue));
+    sectionDetails.append(grid);
+    body.append(sectionDetails);
+    count += 1;
+  }
+  if (!count) body.append(el("div", { class: "empty-state compact", text: "No advanced settings available." }));
+  details.append(body);
+  return details;
 }
 
 function renderSettingsForm(settings) {
   const root = el("div", { id: "settings-form" });
-  const columns = el("div", { class: "settings-wrap" });
-  for (const [section, [title, description]] of Object.entries(SETTINGS_SECTIONS)) {
-    const value = section.includes(".")
-      ? section.split(".").reduce((node, key) => node?.[key], settings)
-      : settings?.[section];
-    if (!value) continue;
-    columns.append(settingsSection(section, value, title, description));
-  }
-  root.append(columns,
-    el("div", { class: "settings-footer" },
-      el("button", { class: "btn primary", id: "settings-save", onclick: saveSettings, text: "Save settings" }),
-      el("button", { class: "btn secondary", onclick: () => loadSettings().then(renderSystem), text: "Discard changes" }),
-      el("span", { class: "muted small", text: "Saved to disk · applied to new jobs immediately" }),
-    ));
+  root.append(el("div", { class: "settings-wrap" },
+    renderFoldersPanel(settings),
+    renderEverydayPanel(settings),
+  ));
+  root.append(renderAdvancedSettings(settings));
+  root.append(el("div", { class: "settings-footer sticky" },
+    el("button", { class: "btn primary", id: "settings-save", type: "button", onclick: saveSettings, text: "Save settings" }),
+    el("button", { class: "btn secondary", type: "button", onclick: discardSettings, text: "Discard changes" }),
+    el("span", { class: "muted small", text: "Saved to disk · applied to new jobs immediately" }),
+  ));
   queueMicrotask(() => {
     for (const input of root.querySelectorAll("[data-setting-path]")) {
       input.addEventListener("change", applySettingDependencies);
@@ -2353,7 +3188,7 @@ function renderSettingsForm(settings) {
 }
 
 function collectSettings() {
-  const copy = structuredClone(state.settings);
+  const copy = structuredClone(state.settings || {});
   for (const input of document.querySelectorAll("[data-setting-path]")) {
     const path = input.dataset.settingPath.split(".");
     const type = input.dataset.settingType;
@@ -2361,50 +3196,131 @@ function collectSettings() {
     if (type === "boolean") value = input.checked;
     else if (type === "number") value = input.value.trim() === "" ? null : Number(input.value);
     else if (type === "array") value = input.value.split(",").map((part) => part.trim()).filter(Boolean);
+    else if (type === "numbers") value = input.value.split(",").map((part) => part.trim()).filter(Boolean).map(Number);
     else if (type === "nullable") value = input.value.trim() === "" ? null : Number(input.value);
     else value = input.value;
     let node = copy;
-    for (const key of path.slice(0, -1)) node = node[key];
+    for (const key of path.slice(0, -1)) {
+      if (!node[key] || typeof node[key] !== "object") node[key] = {};
+      node = node[key];
+    }
     node[path[path.length - 1]] = value;
   }
   return copy;
+}
+
+async function discardSettings() {
+  state.settingsError = null;
+  await loadSettings();
+  if (state.view === "settings") renderSettings();
 }
 
 async function saveSettings() {
   const button = document.getElementById("settings-save");
   if (button) { button.disabled = true; button.textContent = "Applying…"; }
   state.settingsError = null;
+  const previousArchive = state.settings?.paths?.archive_root ?? state.config?.paths?.archive_root ?? "";
   try {
     const payload = collectSettings();
     const data = await api("/api/settings", { method: "PUT", body: payload });
     state.settings = data.settings || payload;
+    if (data.saved_to) state.settingsMeta = { ...(state.settingsMeta || {}), saved_to: data.saved_to };
+    const nextArchive = state.settings?.paths?.archive_root ?? payload?.paths?.archive_root ?? "";
+    const archiveChanged = String(previousArchive) !== String(nextArchive);
     await loadConfig();
+    await loadStorage();
+    if (archiveChanged) {
+      await Promise.allSettled([loadPlans(), loadJobs({ render: false }), refreshHistory({ render: false })]);
+    }
+    await loadSettings();
     toast("Settings saved and applied to new jobs.");
   } catch (err) {
     state.settingsError = err.message;
     toast(`Settings not applied: ${err.message}`, true);
   } finally {
-    if (state.view === "system") renderSystem();
+    if (button) { button.disabled = false; button.textContent = "Save settings"; }
+    if (state.view === "settings") renderCurrentView();
+    else if (state.view === "runs") renderRuns();
   }
 }
 
-function renderSystem() {
-  const box = $("view-system");
-  clear(box);
+function renderDiagnostics() {
   const c = state.config || {};
   const h = state.health || {};
   const user = state.user;
+  const startup = el("section", { class: "diagnostics-section" },
+    el("h3", { text: "Startup-only settings" }),
+    el("p", { class: "muted small", text: "Set in TOML/env; changing these requires a restart." }),
+    el("div", { class: "kv" },
+      kv("Work directory", state.settingsMeta?.work_dir || "—"),
+      kv("Server bind", c.server?.bind || "—"),
+      kv("Auth mode", c.auth?.mode || h.auth_mode || "—"),
+      kv("Public URL", c.server?.public_url || "not set"),
+    ),
+  );
+  const service = el("section", { class: "diagnostics-section" },
+    el("h3", { text: "Service" }),
+    el("p", { class: "muted small", text: "Runtime and authentication identity." }),
+    el("div", { class: "kv" },
+      kv("Status", h.status || "unknown"),
+      kv("Version", h.version || "—"),
+      kv("User", user?.username || "—"),
+      kv("Groups", (user?.groups || []).join(", ") || "—"),
+      kv("Started", fmtDate(h.started_at)),
+      kv("Jobs tracked", String(state.jobs.length)),
+    ),
+  );
+  const safety = el("section", { class: "diagnostics-section" },
+    el("h3", { text: "Safety model" }),
+    el("p", { class: "muted small", text: "What protects the archive." }),
+    el("div", { class: "kv" },
+      kv("Commit 1", "read-only analysis, draft plan"),
+      kv("Commit 2", "approved plan + source re-hash + verified transfer"),
+      kv("Moves", "atomic rename; EXDEV copy -> verify -> delete"),
+      kv("Rollback", "hash-verified; run record required"),
+      kv("Archive dedup", "quarantine only; never deletes"),
+      kv("Write-back", c.metadata?.write_back ? "enabled (XMP sidecars)" : "disabled"),
+    ),
+  );
+  const details = el("details", { class: "settings-diagnostics panel" },
+    el("summary", null,
+      el("span", { text: "Diagnostics & service info" }),
+      el("span", { class: "muted tiny", text: "Startup-only settings, service, safety model, effective configuration" }),
+    ),
+    el("div", { class: "diagnostics-body" },
+      el("div", { class: "diagnostics-grid" }, startup, service, safety),
+      el("section", { class: "diagnostics-section diagnostics-config" },
+        el("div", { class: "panel-head" },
+          el("div", null,
+            el("h3", { text: "Effective configuration" }),
+            el("p", { text: "Redacted values currently active in the process." }),
+          ),
+          el("button", { class: "btn tiny secondary", type: "button", onclick: copyConfig, text: "Copy JSON" }),
+        ),
+        el("details", { class: "config-details" },
+          el("summary", { class: "muted small", text: "Show full active config" }),
+          el("pre", { class: "json-pre", text: JSON.stringify(c, null, 2) }),
+        ),
+      ),
+    ),
+  );
+  return details;
+}
+
+function renderSettings() {
+  const box = $("view-settings");
+  clear(box);
   const settings = state.settings;
 
-  box.append(el("div", { class: "page-head" },
+  box.append(el("div", { class: "page-head settings-page-head" },
     el("div", null,
       el("h1", { text: "Settings" }),
       el("p", { text: "Change how media-sorterr imports, groups, and moves files. Changes are saved to disk and apply to the next scan or batch. Running jobs keep their current settings." }),
     ),
     el("div", { class: "row gap wrap" },
-      el("button", { class: "btn primary", onclick: saveSettings, text: "Save settings" }),
-      el("button", { class: "btn secondary", onclick: () => loadSettings().then(renderSystem), text: "Reload" }),
-      el("button", { class: "btn ghost icon-only", onclick: refreshAll, title: "Refresh all" }, iconSvg("refresh", 15)),
+      el("button", { class: "btn primary", type: "button", onclick: saveSettings, text: "Save settings" }),
+      el("button", { class: "btn secondary", type: "button", onclick: discardSettings, text: "Reload" }),
+      el("button", { class: "btn ghost icon-only", type: "button", onclick: refreshAll, title: "Refresh all" }, iconSvg("refresh", 15)),
     ),
   ));
 
@@ -2415,59 +3331,16 @@ function renderSystem() {
     box.append(el("div", { class: "panel" }, el("div", { class: "empty-state", text: state.settingsLoading ? "Loading settings…" : "Settings unavailable. Check the server logs." })));
     if (!state.settingsLoading) {
       state.settingsLoading = true;
-      loadSettings().finally(() => { state.settingsLoading = false; if (state.view === "system") renderSystem(); });
+      loadSettings().finally(() => {
+        state.settingsLoading = false;
+        if (state.view === "settings") renderSettings();
+      });
     }
     return;
   }
 
   box.append(renderSettingsForm(settings));
-
-  const startup = el("section", { class: "panel startup-panel" },
-    el("div", { class: "panel-head" },
-      el("div", null, el("h3", { text: "Startup-only settings" }), el("p", { text: "These are intentionally not editable from the browser; change the TOML/env and restart." })),
-    ),
-    el("div", { class: "kv" },
-      kv("Archive root", c.paths?.archive_root || "—"),
-      kv("Work directory", state.settingsMeta?.work_dir || "—"),
-      kv("Server bind", c.server?.bind || "—"),
-      kv("Auth mode", c.auth?.mode || h.auth_mode || "—"),
-      kv("Public URL", c.server?.public_url || "not set"),
-    ),
-  );
-  const service = el("section", { class: "panel" },
-    el("div", { class: "panel-head" }, el("div", null, el("h3", { text: "Service" }), el("p", { text: "Runtime and authentication identity." }))),
-    el("div", { class: "kv" },
-      kv("Status", h.status || "unknown"),
-      kv("Version", h.version || "—"),
-      kv("User", user?.username || "—"),
-      kv("Groups", (user?.groups || []).join(", ") || "—"),
-      kv("Started", fmtDate(h.started_at)),
-      kv("Jobs tracked", String(state.jobs.length)),
-    ),
-  );
-  const safety = el("section", { class: "panel" },
-    el("div", { class: "panel-head" }, el("div", null, el("h3", { text: "Safety model" }), el("p", { text: "What protects the archive." }))),
-    el("div", { class: "kv" },
-      kv("Commit 1", "read-only analysis, draft plan"),
-      kv("Commit 2", "approved plan + source re-hash + verified transfer"),
-      kv("Moves", "atomic rename; EXDEV copy -> verify -> delete"),
-      kv("Rollback", "hash-verified; run record required"),
-      kv("Archive dedup", "quarantine only; never deletes"),
-      kv("Write-back", c.metadata?.write_back ? "enabled (XMP sidecars)" : "disabled"),
-    ),
-  );
-  const effective = el("section", { class: "panel" },
-    el("div", { class: "panel-head" },
-      el("div", null, el("h3", { text: "Effective configuration" }), el("p", { text: "Redacted values currently active in the process." })),
-      el("button", { class: "btn tiny secondary", onclick: copyConfig, text: "Copy JSON" }),
-    ),
-    el("details", { class: "config-details" },
-      el("summary", { class: "muted small", text: "Show full active config" }),
-      el("pre", { class: "json-pre", text: JSON.stringify(c, null, 2) }),
-    ),
-  );
-  box.append(el("div", { class: "grid-2" }, startup, service));
-  box.append(el("div", { class: "grid-2" }, safety, effective));
+  box.append(renderDiagnostics());
 }
 
 function kv(k, v) { return el("div", { class: "kv-row" }, el("span", { class: "k", text: k }), el("span", { class: "v", text: String(v ?? "—") })); }
@@ -2485,23 +3358,53 @@ async function copyConfig() {
 
 function commands() {
   const cmds = [
-    { icon: "overview", label: "Go to Overview", hint: "Dashboard and attention queue", run: () => setView("overview") },
-    { icon: "review", label: "Go to Review", hint: "Plans, groups, items", run: () => setView("review") },
-    { icon: "jobs", label: "Go to Jobs", hint: "Scans, executions, rollbacks", run: () => setView("jobs") },
-    { icon: "history", label: "Go to History", hint: "Run records and rollback", run: () => setView("history") },
-    { icon: "system", label: "Go to Settings", hint: "Edit configuration", run: () => setView("system") },
-    { icon: "plus", label: "Analyze landing zone", hint: "Commit 1 · read-only", run: () => startAnalysis("landing") },
-    { icon: "scan", label: "Scan archive for duplicates", hint: "Commit 1 · quarantine plan", run: () => startAnalysis("archive") },
+    { icon: "runs", label: "Go to Runs", hint: "Analyze, review, execute", run: () => setView("runs") },
+    { icon: "settings", label: "Go to Settings", hint: "Folders and configuration", run: () => setView("settings") },
+    { icon: "plus", label: "Analyze landing zone", hint: "Read-only analysis", run: () => startAnalysis("landing") },
+    { icon: "scan", label: "Scan archive for duplicates", hint: "Read-only quarantine plan", run: () => startAnalysis("archive") },
     { icon: "refresh", label: "Refresh data", hint: "Reload plans, jobs, runs", run: refreshAll },
-    { icon: "palette", label: "Toggle navigation", hint: "Ctrl/Cmd+B", run: toggleSidebar },
+    { icon: "settings", label: "Open options menu", hint: "Ctrl/Cmd+B", run: toggleOptionsMenu },
   ];
-  for (const plan of state.plans.slice(0, 10)) {
-    cmds.push({
-      icon: plan.kind === "archive_dedup" ? "archive" : "plus",
-      label: `Open plan ${shortId(plan.batch_id)}`,
-      hint: `${planKindLabel(plan.kind)} · ${plan.summary?.items || 0} items · ${statusLabel(plan.status)}`,
-      run: () => selectPlan(plan.batch_id),
+  const recent = [];
+  const seen = new Set();
+  for (const plan of state.plans) {
+    recent.push({
+      type: "plan",
+      batchId: plan.batch_id,
+      date: Date.parse(plan.updated_at || plan.created_at || 0) || 0,
+      plan,
     });
+  }
+  for (const run of state.runs) {
+    if (seen.has(run.batch_id)) continue;
+    recent.push({
+      type: "run",
+      batchId: run.batch_id,
+      date: Date.parse(run.updated_at || run.created_at || 0) || 0,
+      run,
+    });
+  }
+  recent.sort((a, b) => b.date - a.date);
+  for (const entry of recent.slice(0, 10)) {
+    if (seen.has(entry.batchId)) continue;
+    seen.add(entry.batchId);
+    if (entry.type === "plan") {
+      const plan = entry.plan;
+      cmds.push({
+        icon: plan.kind === "archive_dedup" ? "archive" : "plus",
+        label: `Open run ${shortId(plan.batch_id)}`,
+        hint: `${planKindLabel(plan.kind)} · ${plan.summary?.items || 0} items · ${statusLabel(plan.status)}`,
+        run: () => selectPlan(plan.batch_id),
+      });
+    } else {
+      const run = entry.run;
+      cmds.push({
+        icon: "history",
+        label: `Open run record ${shortId(run.batch_id)}`,
+        hint: `${run.mode} · ${run.items} items · ${statusLabel(run.status)}`,
+        run: () => openRunRecord(run.batch_id),
+      });
+    }
   }
   return cmds;
 }

@@ -22,6 +22,27 @@ intentional type, committed color, spatial discipline, and restrained motion.
   frames as minis; place-aware captions read like real captions
   (`Meal out - Balto's`, `Walk - Mariamunsterpad`, `At home - Hilversum`).
 
+## Information architecture
+
+- **Options menu navigation:** there is no persistent left sidebar. An
+  **Options** button in the top bar opens a compact menu with **Runs**,
+  **Settings**, quick analysis actions, and service health. Plan selection
+  happens inside **Runs**.
+- **Runs** unifies the current run review, active jobs, and past run history.
+  The interface models one current run plus past runs — there are no parallel
+  runs, and the backend rejects a new analysis while a job is active or a plan
+  is in draft, approved, or executing state.
+- **Editable storage cards:** Landing folder and Archive folder cards sit at the
+  top of **Runs**, each with a **Change** folder picker. Pressing **Analyze
+  landing** with an empty landing folder (or **Scan archive** with an empty
+  archive folder) opens the folder picker first. Folder picker and Settings path
+  fields auto-complete against existing folders as you type.
+- **Layered Settings:** basic fields (folders and common behavior) are visible
+  immediately; tuning options live under an expandable **Advanced settings**
+  area. Both `paths.landing_zone` and `paths.archive_root` are editable live.
+- **Preserve Dark Ember:** the unified navigation, storage cards, and settings
+  layers reuse the existing smoked-glass, cream, and ember visual system.
+
 ## System
 
 | Token | Choice |
@@ -45,7 +66,12 @@ the app remains self-contained and never requests a third-party font CDN.
 
 ## Content previews
 
-- The review header shows a **contact sheet** of the first six items.
+- The run review shows a **single planned folder tree** structure with the
+  destination archive root, folders, counts, and every organized file. On
+  phones it renders at full height and scrolls with the page; on wider screens
+  tall trees expand in steps when scrolled to the bottom and have an
+  Expand/Collapse control.
+- The run review header shows a **contact sheet** of the first six items.
 - Each cluster header shows up to three minis plus a `+N` count.
 - Minis reuse the existing `/api/preview` stream at CSS display size; they do not
   create a second thumbnail-asset pipeline.
@@ -54,16 +80,19 @@ the app remains self-contained and never requests a third-party font CDN.
 ## Verification
 
 `tests/visual/check.mjs` runs Playwright against the live server at desktop and
-mobile sizes, exercises the hamburger/drawer, review queue, minis, plan details,
-and command palette, checks for overflow/browser errors, and writes screenshots
-to `.local/visual/` for inspection.
+mobile sizes, exercises the Options menu, folder picker with folder
+autocomplete, review queue, minis, plan details, and command palette, checks
+for overflow/browser errors, and writes screenshots to `.local/visual/` for
+inspection.
 
 ## Motion and density
 
 - Short staggered fade on page sections; hover lift/scale on minis; no constant
   animation.
-- Desktop: persistent floating sidebar with a working hamburger collapse.
-- Mobile: off-canvas glass drawer with backdrop, close control, and automatic
-  close on navigation.
+- Desktop and mobile: a compact glass **Options** popover in the top bar keeps
+  the content canvas full-width; it closes on selection, outside click, or
+  Escape.
+- Navigation stays minimal: **Runs** and **Settings**, with plan switching and
+  current/past run selection inside **Runs**.
 - Review-priority/label-confidence sorting, contact sheets, evidence notes, and
   keyboard command palette reduce scanning effort instead of adding decoration.

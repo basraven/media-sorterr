@@ -78,8 +78,8 @@ cargo build --release
 ## First batch
 
 Open <http://127.0.0.1:8787>. With no config file, the app uses `./landing` and
-`./archive` in the current directory; pick real folders in **Settings** or pass a
-config:
+`./archive` in the current directory; change either folder in **Runs** or
+**Settings** (both have a folder picker), or pass a config:
 
 ```bash
 cp config/example.toml media-sorterr.toml   # edit paths.landing_zone and paths.archive_root
@@ -88,10 +88,15 @@ media-sorterr --config media-sorterr.toml serve
 
 Then:
 
-1. Press **Analyze landing zone** and wait for the plan.
+1. In **Runs**, press **Analyze landing** and wait for the plan. If the landing
+   folder is empty, the folder picker opens so you can choose another folder.
 2. Review clusters and items; fix captions, times, places, and destinations.
 3. **Approve plan**, then **Execute approved** (copies by default).
-4. Inspect the run record. Anything can be rolled back.
+4. Inspect the run record. Current and past runs stay listed in **Runs**;
+   anything can be rolled back.
+
+Only one run is active at a time. Starting a new analysis is refused while a job
+is active or a plan is in draft, approved, or executing state.
 
 Try the bundled fixtures without touching real photos:
 
@@ -159,6 +164,7 @@ media-sorterr approve <batch_id> [--all]
 media-sorterr execute <batch_id> [--mode copy|move] [--dry-run]
 media-sorterr rollback <batch_id>
 media-sorterr config
+media-sorterr update [--check] [--force]
 ```
 
 Run `media-sorterr <command> --help` for details.
