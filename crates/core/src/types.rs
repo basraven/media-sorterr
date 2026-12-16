@@ -357,6 +357,7 @@ pub enum PlanStatus {
     PartiallyCompleted,
     Failed,
     RolledBack,
+    Declined,
 }
 
 impl PlanStatus {

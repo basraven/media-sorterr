@@ -90,6 +90,12 @@ Supported types are the recognized photo/video extensions (`jpg`, `jpeg`, `png`,
 | `clustering.min_cluster_size_for_confidence` | `3` | Small groups are treated as less certain. |
 | `clustering.default_utc_offset_minutes` | unset | Offset assumed when a file has no timezone, in minutes east of UTC (60 = CET). |
 
+## Language
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `localization.language` | `"en"` | Language for generated group labels: `en`, `nl`, `es`, or `de`. Manual and archive labels are preserved as written. |
+
 ## Folders and names
 
 | Setting | Default | Meaning |

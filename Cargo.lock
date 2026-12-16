@@ -1214,6 +1214,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "tract-linalg",
  "tract-onnx",
  "uuid",
 ]
@@ -2617,6 +2618,7 @@ dependencies = [
  "minijinja",
  "num-traits",
  "pastey",
+ "rayon",
  "tract-data",
  "walkdir 2.5.1",
 ]

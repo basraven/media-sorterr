@@ -117,6 +117,8 @@ pub fn router(state: Arc<AppState>) -> Router {
             patch(api::patch_cluster),
         )
         .route("/api/plans/{batch_id}/approve", post(api::approve_plan))
+        .route("/api/plans/{batch_id}/decline", post(api::decline_plan))
+        .route("/api/plans/{batch_id}/reopen", post(api::reopen_plan))
         .route("/api/plans/{batch_id}/execute", post(api::execute_plan))
         .route("/api/runs", get(api::list_runs))
         .route("/api/runs/{batch_id}", get(api::get_run))

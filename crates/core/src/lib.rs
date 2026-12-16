@@ -12,6 +12,7 @@ pub mod config;
 pub mod error;
 pub mod executor;
 pub mod hash;
+pub mod localization;
 pub mod pathfmt;
 pub mod planner;
 pub mod scanner;

@@ -133,7 +133,7 @@ function isVideo(item) { return item?.metadata?.kind === "video"; }
 function isInferred(source) { return !!source && !["exif", "quicktime"].includes(source); }
 function statusClass(status) {
   if (["completed", "succeeded", "approved"].includes(status)) return "approved";
-  if (["failed", "partially_completed", "denied"].includes(status)) return "failed";
+  if (["failed", "partially_completed", "declined", "denied"].includes(status)) return "failed";
   if (["executing", "running", "queued"].includes(status)) return "executing";
   if (["cancelled"].includes(status)) return "cancelled";
   if (["rolled_back", "partially_rolled_back"].includes(status)) return "rolled_back";
@@ -583,6 +583,10 @@ function renderOverview() {
     el("div", null,
       el("h1", { text: "Operations overview" }),
       el("p", { text: "Review pending plans, monitor background work, and inspect the storage boundaries. Analysis is read-only; nothing moves until a plan is approved." }),
+      el("div", { class: "row gap wrap", style: "margin-top:.8rem" },
+        el("button", { class: "btn primary", onclick: () => startAnalysis("landing"), text: "Analyze landing" }),
+        el("button", { class: "btn secondary", onclick: () => startAnalysis("archive"), text: "Scan archive" }),
+      ),
     ),
     el("div", { class: "hero-stat" },
       el("span", { class: "hero-stat-kicker", text: "Awaiting review" }),
@@ -628,7 +632,7 @@ function renderOverview() {
   );
   const recentActivity = el("section", { class: "panel" },
     el("div", { class: "panel-head" },
-      el("div", null, el("h3", { text: "Recent activity" }), el("p", { text: "Latest background jobs." })),
+      el("div", null, el("h3", { text: "Recent activity" }), el("p", { text: "Latest jobs in this server session." })),
       el("button", { class: "panel-link", onclick: () => setView("jobs"), text: "All jobs" }),
     ),
     renderActivityRows(filteredJobs.slice(0, 7)),
@@ -742,7 +746,7 @@ function renderPlanRows(plans) {
 
 function renderActivityRows(jobs) {
   const box = el("div", { class: "activity-list" });
-  if (!jobs.length) return el("div", { class: "empty-state", text: "No background jobs yet." });
+  if (!jobs.length) return el("div", { class: "empty-state", text: "No jobs in this server session yet." });
   for (const job of jobs) {
     box.append(el("div", { class: "activity-row" },
       el("span", { class: `status-dot ${job.status === "succeeded" ? "ok" : job.status === "failed" ? "bad" : ""}` }),
@@ -814,7 +818,7 @@ function renderPlanList() {
     const active = state.selectedBatch === plan.batch_id;
     list.append(el("button", { class: `plan-item ${active ? "selected" : ""}`, onclick: () => selectPlan(plan.batch_id), title: plan.batch_id },
       el("div", { class: "plan-line" },
-        el("span", { class: `plan-dot ${plan.status}` }),
+        el("span", { class: `plan-dot ${statusClass(plan.status)}` }),
         el("span", { class: "plan-name", text: shortId(plan.batch_id) }),
         el("span", { class: `plan-kind ${plan.kind === "archive_dedup" ? "archive" : ""}`, text: plan.kind === "archive_dedup" ? "archive" : "landing" }),
       ),
@@ -831,6 +835,73 @@ function renderPlanList() {
 /* ------------------------------------------------------------------ */
 /* Review                                                              */
 /* ------------------------------------------------------------------ */
+
+function renderActionPreview(plan) {
+  const items = plan.items || [];
+  const clusterById = new Map((plan.clusters || []).map((cluster) => [cluster.id, cluster]));
+  const actionable = items.filter((item) => item.decision !== "denied");
+  let copyCount = 0;
+  let moveCount = 0;
+  let bytes = 0;
+  const folders = new Map();
+  for (const item of actionable) {
+    const cluster = clusterById.get(item.cluster_id);
+    const mode = item.overrides?.transfer_mode || cluster?.transfer_mode || item.transfer_mode || plan.default_transfer_mode || "copy";
+    if (mode === "move") moveCount++;
+    else copyCount++;
+    bytes += item.size_bytes || 0;
+    const parts = relativeTarget(item.target_path).split(/[\\/]/).filter(Boolean);
+    const folder = parts.slice(0, -1).join("/") || "(archive root)";
+    folders.set(folder, (folders.get(folder) || 0) + 1);
+  }
+  const folderRows = [...folders.entries()].sort((a, b) => b[1] - a[1]);
+  const actionBits = [];
+  if (copyCount) actionBits.push(`copy ${copyCount}`);
+  if (moveCount) actionBits.push(`move ${moveCount}`);
+  const action = plan.kind === "archive_dedup"
+    ? `Move ${actionable.length} duplicate file(s) into quarantine`
+    : actionable.length
+      ? `${actionBits.join(" + ")} ${actionable.length} file(s) (${fmtBytes(bytes)})`
+      : "Nothing will be transferred";
+  const examples = actionable.slice(0, 3).map((item) => el("div", { class: "preview-row" },
+    el("span", { class: "mono", text: item.relative_source || item.source_path }),
+    el("span", { class: "arrow", text: "→" }),
+    el("span", { class: "mono", title: item.target_path, text: relativeTarget(item.target_path) }),
+  ));
+  return el("section", { class: "panel action-preview" },
+    el("div", { class: "panel-head" },
+      el("div", null,
+        el("h3", { text: plan.status === "draft" ? "What happens if you approve and execute" : "Planned action" }),
+        el("p", { text: plan.status === "draft"
+          ? "Nothing changes during approval. Execution runs only after this plan is approved."
+          : "Execution is gated on approval; every transfer is verified and recorded." }),
+      ),
+      el("span", { class: "pill", text: plan.status === "draft" ? "preview" : statusLabel(plan.status) }),
+    ),
+    el("div", { class: "action-preview-body" },
+      el("div", { class: "kv" },
+        kv("Action", action),
+        kv("Source", plan.landing_zone || "—"),
+        kv("Destination", plan.archive_root || "—"),
+        kv("Items affected", `${actionable.length} of ${items.length}`),
+        kv("Rollback", "Per-item ledger written; can be rolled back"),
+      ),
+      el("div", null,
+        el("div", { class: "preview-label", text: `Destination folders (${folderRows.length})` }),
+        el("div", { class: "preview-folders" },
+          ...folderRows.slice(0, 6).map(([folder, count]) => el("div", { class: "preview-folder" },
+            el("span", { class: "mono", text: folder }), el("span", { class: "muted", text: `${count}` }),
+          )),
+          folderRows.length > 6 ? el("div", { class: "muted tiny", text: `+${folderRows.length - 6} more in the destination tree` }) : null,
+        ),
+        examples.length ? el("div", { class: "preview-examples" },
+          el("div", { class: "preview-label", text: "Example file changes" }),
+          ...examples,
+        ) : null,
+      ),
+    ),
+  );
+}
 
 function renderReview() {
   const box = $("view-review");
@@ -865,6 +936,7 @@ function renderReview() {
     el("div", { class: "review-actions" }, ...renderPlanActions(plan)),
   );
   box.append(head);
+  box.append(renderActionPreview(plan));
   box.append(renderPlanContactSheet(plan));
 
   const metrics = el("div", { class: "metrics review-metrics" },
@@ -961,6 +1033,7 @@ function workflowState(plan) {
     done.add("executing");
     done.add("run");
   }
+  if (status === "declined") done.add("review");
   const active = status === "draft" ? "review" : status === "approved" ? "execute" : status === "executing" ? "executing" : null;
   return { status, done, active };
 }
@@ -995,6 +1068,7 @@ function renderPlanActions(plan) {
     } else {
       actions.push(el("button", { class: "btn primary", onclick: approvePlan, text: "Approve plan" }));
     }
+    actions.push(el("button", { class: "btn danger", onclick: declineRun, text: "Decline run" }));
   } else if (plan.status === "approved") {
     const mode = el("select", { id: "exec-mode", title: "Batch transfer mode override" },
       el("option", { value: "", text: "per-item mode" }),
@@ -1011,6 +1085,8 @@ function renderPlanActions(plan) {
     actions.push(el("button", { class: "btn secondary", onclick: () => { setView("history"); loadRun(plan.batch_id); }, text: "Open run record" }));
   } else if (plan.status === "rolled_back") {
     actions.push(el("button", { class: "btn secondary", onclick: () => { setView("history"); loadRun(plan.batch_id); }, text: "Open run record" }));
+  } else if (plan.status === "declined") {
+    actions.push(el("button", { class: "btn primary", onclick: reopenPlan, text: "Reopen plan" }));
   }
   actions.push(el("button", { class: "btn ghost icon-only", title: "Reload plan", onclick: () => fetchPlan(plan.batch_id) }, iconSvg("refresh", 15)));
   return actions;
@@ -1217,22 +1293,33 @@ function renderCluster(plan, cluster, items) {
     `${items.length} visible / ${allItems.length} item(s)`,
   ];
   if (cluster.photo_count !== undefined) metaBits.push(`${cluster.photo_count} photos · ${cluster.video_count} videos`);
-  metaBits.push(`group confidence ${pct(cluster.confidence)}`);
-  if (cluster.label?.confidence !== undefined) metaBits.push(`activity confidence ${pct(cluster.label.confidence)} (${cluster.label.source})`);
   if (cluster.start || cluster.end) metaBits.push(`${fmtDate(cluster.start)} to ${fmtDate(cluster.end)}`);
-  if (cluster.place) {
-    const place = cluster.place;
-    const placeText = [place.feature, place.neighbourhood, place.city, place.country]
-      .filter((value, index, all) => value && all.indexOf(value) === index)
-      .join(", ");
-    if (placeText) metaBits.push(placeText);
-  } else {
-    metaBits.push("no GPS/place evidence");
-  }
+  const place = cluster.place;
+  const shortPlace = place ? (place.feature || place.city || place.neighbourhood || "") : "";
+  if (shortPlace) metaBits.push(shortPlace);
   if (plan.kind === "archive_dedup") {
     const keeper = allItems.find((i) => i.duplicate?.of_path)?.duplicate?.of_path;
     if (keeper) metaBits.push(`keeper: ${basename(keeper)}`);
   }
+
+  const evidence = [];
+  if (cluster.label?.confidence !== undefined) {
+    evidence.push(`Confidence: group ${pct(cluster.confidence)} · activity ${pct(cluster.label.confidence)} (${cluster.label.source || "unknown"})`);
+  }
+  if (place) {
+    const placeText = [place.feature, place.city, place.country]
+      .filter((value, index, all) => value && all.indexOf(value) === index)
+      .join(", ");
+    if (placeText) evidence.push(`Place: ${placeText}`);
+  }
+  if (cluster.grouping_note) evidence.push(`Grouping: ${cluster.grouping_note}`);
+  if (cluster.label?.note) evidence.push(`Evidence: ${cluster.label.note}`);
+  const details = evidence.length
+    ? el("details", { class: "cluster-details" },
+        el("summary", { text: "Why this group?" }),
+        ...evidence.map((text) => el("div", { class: "cluster-evidence", text, title: text })),
+      )
+    : null;
 
   const warnings = el("div", { class: "cluster-warnings" });
   for (const warning of cluster.warnings || []) warnings.append(el("div", { text: warning }));
@@ -1257,8 +1344,7 @@ function renderCluster(plan, cluster, items) {
     ),
     el("div", { class: "cluster-meta" }, ...metaBits.map((text) => el("span", { text }))),
     renderClusterMinis(allItems, cluster),
-    cluster.grouping_note ? el("div", { class: "cluster-evidence", text: `Grouping: ${cluster.grouping_note}`, title: cluster.grouping_note }) : null,
-    cluster.label?.note ? el("div", { class: "cluster-evidence", text: cluster.label.note, title: cluster.label.note }) : null,
+    details,
     warnings,
     el("div", { class: "cluster-actions" },
       el("button", { class: "btn ok tiny", disabled: !draft, onclick: () => patchCluster(cluster.id, { decision: "approved" }), text: "Approve group" }),
@@ -1307,9 +1393,6 @@ function renderItem(plan, item, cluster) {
   const flags = item.flags || [];
   const dup = duplicateText(item);
   const timeSource = item.inferred?.capture_time?.source;
-  const gps = item.inferred?.gps?.value;
-  const offset = item.inferred?.utc_offset_minutes?.value;
-  const device = [item.inferred?.make?.value, item.inferred?.model?.value].filter(Boolean).join(" ");
   const activity = item.overrides?.activity || cluster?.label?.value || item.inferred?.activity?.value || "—";
   const selected = state.selectedItems.has(item.id);
   const checkbox = el("input", { type: "checkbox", checked: selected, "aria-label": `Select ${basename(item.source_path)}` });
@@ -1339,14 +1422,8 @@ function renderItem(plan, item, cluster) {
       el("div", { class: "meta-chips" },
         el("span", { class: "chip" }, "time ", el("strong", { text: `${fmtDate(item.inferred?.capture_time?.value)}${isInferred(timeSource) ? ` (${timeSource})` : ""}` })),
         el("span", { class: "chip" }, "activity ", el("strong", { text: activity })),
-        device ? el("span", { class: "chip" }, "device ", el("strong", { text: device })) : null,
-        gps ? el("span", { class: "chip" }, "gps ", el("strong", { text: `${gps.lat.toFixed(3)}, ${gps.lon.toFixed(3)}` })) : null,
-        offset !== null && offset !== undefined ? el("span", { class: "chip" }, "tz ", el("strong", { text: fmtOffset(offset) })) : null,
-        item.metadata?.width ? el("span", { class: "chip", text: `${item.metadata.width}×${item.metadata.height}` }) : null,
-        isVideo(item) && item.metadata?.duration_ms ? el("span", { class: "chip", text: `${Math.round(item.metadata.duration_ms / 1000)}s` }) : null,
         el("span", { class: "chip", text: fmtBytes(item.size_bytes) }),
         el("span", { class: "chip", text: item.transfer_mode }),
-        el("span", { class: "chip", text: `confidence ${pct(item.inferred?.confidence)}` }),
       ),
       el("div", { class: "target-line" }, el("span", { class: "arrow", text: "->" }), el("span", { text: item.target_path || "—", title: item.target_path })),
       dup ? el("div", { class: "dup-box", text: dup }) : null,
@@ -1501,6 +1578,33 @@ async function approveAll() {
     const updated = await api(`/api/plans/${encodeURIComponent(plan.batch_id)}/approve`, { method: "POST", body: { approve_pending: true } });
     state.plan = updated;
     toast("All pending items approved; the plan is ready for Commit 2.");
+    await loadPlans();
+    renderReview();
+  } catch (err) { toast(err.message, true); }
+}
+
+async function declineRun() {
+  const plan = state.plan;
+  if (!plan) return;
+  const count = plan.summary?.items || 0;
+  if (!confirm(`Decline this entire run?\n\nThis marks all ${count} item(s) as denied. Nothing will be transferred, and the plan leaves the review queue.`)) return;
+  try {
+    const updated = await api(`/api/plans/${encodeURIComponent(plan.batch_id)}/decline`, { method: "POST", body: {} });
+    state.plan = updated;
+    toast("Run declined. Nothing will be transferred.");
+    await loadPlans();
+    renderReview();
+  } catch (err) { toast(err.message, true); }
+}
+
+async function reopenPlan() {
+  const plan = state.plan;
+  if (!plan) return;
+  if (!confirm("Reopen this declined plan?\n\nAll items return to pending so you can review them again. Nothing has been transferred.")) return;
+  try {
+    const updated = await api(`/api/plans/${encodeURIComponent(plan.batch_id)}/reopen`, { method: "POST", body: {} });
+    state.plan = updated;
+    toast("Plan reopened. Review the groups again.");
     await loadPlans();
     renderReview();
   } catch (err) { toast(err.message, true); }
@@ -1727,7 +1831,7 @@ function renderJobs() {
   });
 
   box.append(el("div", { class: "page-head" },
-    el("div", null, el("h1", { text: "Background jobs" }), el("p", { text: "Scans, approved executions, and rollbacks are processed in the background. Progress is in-memory; plans and runs are durable on disk." })),
+    el("div", null, el("h1", { text: "Jobs" }), el("p", { text: "Analysis, approved executions, and rollbacks for this server session. Job progress is in-memory; completed runs are durable under History." })),
     el("div", { class: "row gap wrap" },
       el("button", { class: "btn secondary", onclick: () => setView("overview"), text: "Overview" }),
       el("button", { class: "btn ghost icon-only", onclick: loadJobs, title: "Refresh jobs" }, iconSvg("refresh", 15)),
@@ -1899,6 +2003,7 @@ const SETTINGS_SECTIONS = {
   dedupe: ["Duplicates on import", "Skip files that already exist in your archive."],
   archive_dedup: ["Duplicates in the archive", "Find repeated files already in the archive and move the extras to quarantine. Nothing is deleted."],
   archive_learning: ["Learn from your archive", "Reuse folder names you already gave events, by matching new photos to similar archived scenes."],
+  localization: ["Language & labels", "Choose the language used for generated group names. Manual and archive labels are kept as written."],
   inference: ["Image analysis", "How the app looks at the pictures themselves. The built-in option is basic; a remote worker can do more."],
   geocoding: ["Place names", "Turn GPS coordinates into place names so labels read like “Walk - Marienplatz”."],
   metadata: ["Sidecar metadata", "Optionally save the details the app worked out in a small .xmp file next to each photo. Your original photos are never rewritten."],
@@ -1965,6 +2070,7 @@ const SETTING_LABELS = {
   "archive_learning.min_votes": "Minimum matching photos",
   "archive_learning.min_coverage": "Minimum share of the group that must match",
   "archive_learning.override_geocoded": "Let archive names replace place-name labels",
+  "localization.language": "Language for generated group labels",
   "inference.backend": "Where image analysis runs",
   "inference.device": "Hardware to use",
   "inference.visual_analysis": "Look at image content",
@@ -2037,6 +2143,7 @@ const SETTING_HINTS = {
   "archive_learning.allow_scene_signature_fallback": "Off by default; coarse scene signatures can confuse similar-looking places.",
   "archive_learning.min_coverage": "Between 0 and 1. Prevents one lucky match from renaming a group.",
   "archive_learning.override_geocoded": "Off by default so a restaurant or museum name from OpenStreetMap wins.",
+  "localization.language": "Translates generated labels like Park visit, At home, and Morning photos. User labels are not changed.",
   "inference.remote_url": "Only used when analysis runs on a remote worker.",
   "inference.onnx_model_path": "Requires a build with the onnx feature. The backend reads the model input/output shapes.",
   "inference.onnx_labels_path": "One label per line. Its length must equal the model output size.",
@@ -2062,6 +2169,7 @@ const SETTING_ENUMS = {
   "archive_dedup.keeper": ["oldest", "newest", "largest", "shortest_path"],
   "inference.backend": ["local", "onnx", "remote"],
   "inference.device": ["auto", "cpu", "gpu"],
+  "localization.language": ["en", "nl", "es", "de"],
   "geocoding.provider": ["nominatim"],
   "notifications.ntfy.priority": ["min", "low", "default", "high", "urgent"],
   "scan.extension_filter": ["include", "exclude"],
@@ -2084,6 +2192,7 @@ const SETTING_ENUM_LABELS = {
   },
   "inference.backend": { local: "On this machine (heuristics)", onnx: "On this machine (ONNX model)", remote: "On a remote worker" },
   "inference.device": { auto: "Automatic", cpu: "CPU", gpu: "GPU" },
+  "localization.language": { en: "English", nl: "Dutch", es: "Spanish", de: "German" },
 };
 
 const SETTINGS_FIELD_ORDER = {
@@ -2091,6 +2200,7 @@ const SETTINGS_FIELD_ORDER = {
   scan: ["extension_filter", "include_extensions", "exclude_extensions", "recursive", "ignore_hidden", "follow_symlinks", "settle_window_secs", "settle_max_wait_secs", "max_probe_concurrency"],
   clustering: ["event_gap_minutes", "visual_grouping", "visual_split_threshold", "visual_min_gap_seconds", "visual_bridge_threshold", "semantic_split_threshold", "semantic_bridge_threshold", "gap_hours", "spatial_split_km", "default_utc_offset_minutes", "extrapolate_time", "extrapolate_gps", "extrapolate_device", "neighbor_max_gap_minutes", "activity_confidence_threshold", "low_confidence_threshold", "min_cluster_size_for_confidence"],
   geocoding: ["enabled", "provider", "endpoint", "user_agent", "cache_ttl_days", "min_interval_ms"],
+  localization: ["language"],
   archive_learning: ["enabled", "max_samples_per_folder", "max_index_per_run", "min_similarity", "min_embedding_similarity", "allow_scene_signature_fallback", "min_votes", "min_coverage", "override_geocoded"],
   metadata: ["write_back", "sidecar_xmp", "write_back_fields"],
   "notifications.ntfy": ["enabled", "server", "topic", "priority", "token_env", "notify_on_approval_required", "notify_on_job_complete", "notify_on_failure"],

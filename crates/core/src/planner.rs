@@ -1049,7 +1049,13 @@ impl Engine {
             } else {
                 None
             };
-            let mut label = infer_activity(&subset, start, &self.config.clustering, place.as_ref());
+            let mut label = infer_activity(
+                &subset,
+                start,
+                &self.config.clustering,
+                place.as_ref(),
+                self.config.localization.language,
+            );
             if should_try_archive_label(&label, &self.config.archive_learning) {
                 let inputs: Vec<ArchiveMatchInput<'_>> = subset
                     .iter()
@@ -1246,7 +1252,10 @@ impl Engine {
                 vec![],
             );
         }
-        crate::cluster::apply_recurring_place_labels(&mut clusters);
+        crate::cluster::apply_recurring_place_labels(
+            &mut clusters,
+            self.config.localization.language,
+        );
         clusters
     }
 
@@ -1595,6 +1604,69 @@ impl Engine {
             "plan_items_bulk_edited",
             Some(&plan.batch_id),
             serde_json::json!({"decision": decision, "requested": item_ids.len(), "changed": changed}),
+        )?;
+        Ok(())
+    }
+
+    pub fn decline_plan(&self, plan: &mut AnalysisPlan, declined_by: Option<&str>) -> Result<()> {
+        if plan.status != PlanStatus::Draft {
+            bail!(
+                "plan {} is {:?}, expected draft",
+                plan.batch_id,
+                plan.status
+            );
+        }
+        let now = Utc::now();
+        for item in &mut plan.items {
+            item.decision = Decision::Denied;
+            item.approved_at = None;
+        }
+        for cluster in &mut plan.clusters {
+            cluster.decision = Decision::Denied;
+        }
+        plan.status = PlanStatus::Declined;
+        plan.updated_at = now;
+        plan.recompute_summary();
+        self.state.save_plan(plan)?;
+        self.state.append_event(
+            "plan_declined",
+            Some(&plan.batch_id),
+            serde_json::json!({
+                "items": plan.summary.items,
+                "denied": plan.summary.denied,
+                "declined_by": declined_by,
+            }),
+        )?;
+        Ok(())
+    }
+
+    pub fn reopen_plan(&self, plan: &mut AnalysisPlan, reopened_by: Option<&str>) -> Result<()> {
+        if plan.status != PlanStatus::Declined {
+            bail!(
+                "plan {} is {:?}, expected declined",
+                plan.batch_id,
+                plan.status
+            );
+        }
+        let now = Utc::now();
+        for item in &mut plan.items {
+            item.decision = Decision::Pending;
+            item.approved_at = None;
+        }
+        for cluster in &mut plan.clusters {
+            cluster.decision = Decision::Pending;
+        }
+        plan.status = PlanStatus::Draft;
+        plan.updated_at = now;
+        plan.recompute_summary();
+        self.state.save_plan(plan)?;
+        self.state.append_event(
+            "plan_reopened",
+            Some(&plan.batch_id),
+            serde_json::json!({
+                "items": plan.summary.items,
+                "reopened_by": reopened_by,
+            }),
         )?;
         Ok(())
     }

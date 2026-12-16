@@ -9,6 +9,7 @@ use figment::Figment;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::localization::Language;
 use crate::pathfmt;
 
 /// App-owned metadata directory inside `archive_root`. Hidden so archive scans,
@@ -26,6 +27,7 @@ pub struct Config {
     pub scan: ScanConfig,
     pub clustering: ClusteringConfig,
     pub archive_learning: ArchiveLearningConfig,
+    pub localization: LocalizationConfig,
     pub folders: FolderConfig,
     pub transfer: TransferConfig,
     pub dedupe: DedupeConfig,
@@ -379,6 +381,7 @@ pub struct EditableSettings {
     pub scan: ScanConfig,
     pub clustering: ClusteringConfig,
     pub archive_learning: ArchiveLearningConfig,
+    pub localization: LocalizationConfig,
     pub folders: FolderConfig,
     pub transfer: TransferConfig,
     pub dedupe: DedupeConfig,
@@ -422,6 +425,7 @@ impl EditableSettings {
             scan: config.scan.clone(),
             clustering: config.clustering.clone(),
             archive_learning: config.archive_learning.clone(),
+            localization: config.localization.clone(),
             folders: config.folders.clone(),
             transfer: config.transfer.clone(),
             dedupe: config.dedupe.clone(),
@@ -442,6 +446,7 @@ impl EditableSettings {
         config.scan = self.scan.clone();
         config.clustering = self.clustering.clone();
         config.archive_learning = self.archive_learning.clone();
+        config.localization = self.localization.clone();
         config.folders = self.folders.clone();
         config.transfer = self.transfer.clone();
         config.dedupe = self.dedupe.clone();
@@ -681,6 +686,22 @@ impl Default for ArchiveLearningConfig {
             min_votes: 2,
             min_coverage: 0.5,
             override_geocoded: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalizationConfig {
+    /// Language used for generated activity/time labels. User and archive
+    /// folder labels are kept verbatim.
+    pub language: Language,
+}
+
+impl Default for LocalizationConfig {
+    fn default() -> Self {
+        Self {
+            language: Language::En,
         }
     }
 }

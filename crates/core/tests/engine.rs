@@ -400,6 +400,48 @@ async fn semantic_embedding_splits_an_event_and_records_evidence() {
 }
 
 #[tokio::test]
+async fn decline_plan_denies_every_item_and_blocks_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path());
+    std::fs::create_dir_all(&config.paths.landing_zone).unwrap();
+    write(
+        &config.paths.landing_zone.join("20260625_090827.jpg"),
+        b"decline-one",
+    );
+    write(
+        &config.paths.landing_zone.join("20260625_100000.jpg"),
+        b"decline-two",
+    );
+
+    let engine = engine(&config);
+    let mut plan = engine.analyze(|_| {}).await.unwrap();
+    assert_eq!(plan.status, PlanStatus::Draft);
+    engine.decline_plan(&mut plan, Some("test")).unwrap();
+
+    assert_eq!(plan.status, PlanStatus::Declined);
+    assert!(plan
+        .items
+        .iter()
+        .all(|item| item.decision == Decision::Denied));
+    assert_eq!(plan.summary.pending, 0);
+    assert_eq!(plan.summary.approved, 0);
+    assert_eq!(plan.summary.denied, plan.items.len());
+    let error = engine
+        .execute(&plan.batch_id, None, false, |_| {})
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("approved"),
+        "unexpected error: {error:#}"
+    );
+
+    engine.reopen_plan(&mut plan, Some("test")).unwrap();
+    assert_eq!(plan.status, PlanStatus::Draft);
+    assert!(plan.items.iter().all(|item| item.decision.is_pending()));
+    assert_eq!(plan.summary.pending, plan.items.len());
+}
+
+#[tokio::test]
 async fn landing_copy_plan_approval_execute_and_rollback() {
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path());

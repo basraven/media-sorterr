@@ -461,6 +461,48 @@ pub async fn approve_plan(
     Ok(Json(updated))
 }
 
+pub async fn decline_plan(
+    State(state): State<Arc<AppState>>,
+    AxumPath(batch_id): AxumPath<String>,
+    Extension(user): Extension<AuthUser>,
+) -> ApiResult<Json<AnalysisPlan>> {
+    let _guard = state.plan_lock.lock().await;
+    let mut plan = load_plan(&state, &batch_id)?;
+    if plan.status != PlanStatus::Draft {
+        return Err(ApiError::conflict(format!(
+            "plan is {:?}, expected draft",
+            plan.status
+        )));
+    }
+    state
+        .engine()
+        .decline_plan(&mut plan, Some(&user.username))
+        .map_err(|err| ApiError::bad_request(format!("{err:#}")))?;
+    let updated = load_plan(&state, &batch_id)?;
+    Ok(Json(updated))
+}
+
+pub async fn reopen_plan(
+    State(state): State<Arc<AppState>>,
+    AxumPath(batch_id): AxumPath<String>,
+    Extension(user): Extension<AuthUser>,
+) -> ApiResult<Json<AnalysisPlan>> {
+    let _guard = state.plan_lock.lock().await;
+    let mut plan = load_plan(&state, &batch_id)?;
+    if plan.status != PlanStatus::Declined {
+        return Err(ApiError::conflict(format!(
+            "plan is {:?}, expected declined",
+            plan.status
+        )));
+    }
+    state
+        .engine()
+        .reopen_plan(&mut plan, Some(&user.username))
+        .map_err(|err| ApiError::bad_request(format!("{err:#}")))?;
+    let updated = load_plan(&state, &batch_id)?;
+    Ok(Json(updated))
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub struct ExecuteBody {
     #[serde(default)]

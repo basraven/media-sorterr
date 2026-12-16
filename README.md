@@ -109,6 +109,8 @@ media-sorterr --config config/test-content.toml serve
   evidence, plus event clustering and optional local CLIP/ONNX tags
   ([docs/SEMANTIC.md](docs/SEMANTIC.md)).
 - **Archive learning**: new groups match scenes already filed in named folders.
+- **Review-friendly**: generated labels in English, Dutch, Spanish, or German, a
+  plain-language copy/move preview before approval, and a clear decline/reopen flow.
 - **Dedup** across batch and archive (SHA-256, optional dHash) with keeper
   policies.
 - **Reversible transfers** with copy → verify → delete fallback, per-item run

@@ -25,10 +25,15 @@ uuid.workspace = true
 [features]
 default = []
 ffmpeg-fallback = []
-onnx = ["dep:tract-onnx"]
+onnx = ["dep:tract-onnx", "dep:tract-linalg"]
 
 [dependencies.tract-onnx]
 version = "0.23"
+optional = true
+
+[dependencies.tract-linalg]
+version = "0.23"
+features = ["multithread-mm"]
 optional = true
 
 [dev-dependencies]

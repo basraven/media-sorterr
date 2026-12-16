@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{Datelike, NaiveDateTime, Timelike};
 
 use crate::config::ClusteringConfig;
+use crate::localization::{localize, qualifier, time_media_label, time_phrase, Language};
 use crate::types::{Cluster, GeoPoint, InferredValue, MediaKind, Place, ValueSource, VisualLabel};
 
 #[derive(Debug, Clone)]
@@ -231,6 +232,7 @@ pub fn infer_activity(
     start: Option<NaiveDateTime>,
     _config: &ClusteringConfig,
     place: Option<&Place>,
+    language: Language,
 ) -> InferredValue<String> {
     let labels = aggregate_labels(members);
     let top_label = labels.first().map(|(label, score)| (label.clone(), *score));
@@ -254,8 +256,9 @@ pub fn infer_activity(
             let mut note = format!(
                 "OpenStreetMap {kind} near {}; {} media",
                 place
-                    .display_name
+                    .feature
                     .as_deref()
+                    .or(place.city.as_deref())
                     .or(location.as_deref())
                     .unwrap_or("the cluster centroid"),
                 members.len()
@@ -264,7 +267,10 @@ pub fn infer_activity(
                 note.push_str(&format!(", {:.0}% video", video_ratio * 100.0));
             }
             return InferredValue {
-                value: Some(attach_location(activity, location.as_deref())),
+                value: Some(attach_location(
+                    &localize(language, activity),
+                    location.as_deref(),
+                )),
                 source: ValueSource::ReverseGeocode,
                 confidence,
                 note: Some(note),
@@ -286,6 +292,7 @@ pub fn infer_activity(
                 "scenery" => "Photo walk",
                 other => other,
             };
+            let activity = localize(language, activity);
             let confidence =
                 (0.38 + score * 0.45 + if base_location.is_some() { 0.05 } else { 0.0 })
                     .clamp(0.0, 0.88);
@@ -298,7 +305,7 @@ pub fn infer_activity(
                 note.push_str(&format!("; place: {location}"));
             }
             return InferredValue {
-                value: Some(attach_location(activity, base_location.as_deref())),
+                value: Some(attach_location(&activity, base_location.as_deref())),
                 source: ValueSource::VisualInference,
                 confidence,
                 note: Some(note),
@@ -308,7 +315,11 @@ pub fn infer_activity(
 
     let bucket = time_bucket_name(start_hour);
     let label = if let Some(location) = &base_location {
-        format!("{bucket} in {location}")
+        format!(
+            "{} {} {location}",
+            time_phrase(language, bucket),
+            localize(language, "in")
+        )
     } else {
         let media = match (
             members.iter().all(|m| m.kind == MediaKind::Photo),
@@ -318,7 +329,7 @@ pub fn infer_activity(
             (_, true) => "video",
             _ => "media",
         };
-        format!("{bucket} {media}")
+        time_media_label(language, bucket, media)
     };
     let mut note = format!(
         "time-of-day fallback ({}), no strong place/category/visual evidence",
@@ -407,7 +418,7 @@ fn time_bucket_name(hour: u32) -> &'static str {
 /// days is likely home or a frequent spot rather than a one-off event. Only
 /// time-of-day fallback labels are upgraded; geocoded categories and stronger
 /// visual evidence always win.
-pub fn apply_recurring_place_labels(clusters: &mut [Cluster]) {
+pub fn apply_recurring_place_labels(clusters: &mut [Cluster], language: Language) {
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (index, cluster) in clusters.iter().enumerate() {
         let Some(point) = cluster.centroid else {
@@ -460,35 +471,116 @@ pub fn apply_recurring_place_labels(clusters: &mut [Cluster]) {
             .iter()
             .any(|&i| clusters[i].start.map(|t| t.hour() >= 17).unwrap_or(false));
         let home = group.len() >= 4 && dates.len() >= 3 && morning && evening;
-        let label = if home {
-            format!(
-                "At home{}",
-                city.as_ref().map(|c| format!(" - {c}")).unwrap_or_default()
-            )
-        } else {
-            format!(
-                "Frequent spot{}",
-                city.as_ref().map(|c| format!(" - {c}")).unwrap_or_default()
-            )
-        };
+        let base = localize(language, if home { "At home" } else { "Frequent spot" });
         for &i in &group {
             let cluster = &mut clusters[i];
-            if cluster.label.source != ValueSource::Default {
-                continue;
+            let content = content_qualifier(cluster, language);
+            let composed = compose_region_label(&base, content.as_deref(), city.as_deref());
+            match cluster.label.source {
+                ValueSource::Default => {
+                    cluster.label = InferredValue {
+                        value: Some(composed),
+                        source: ValueSource::Default,
+                        confidence: if home { 0.68 } else { 0.62 },
+                        note: Some(format!(
+                            "recurring GPS area ({} clusters across {} distinct days); {} intent inferred from repeated visits{}",
+                            group.len(),
+                            dates.len(),
+                            if home { "home" } else { "frequent place" },
+                            content
+                                .as_ref()
+                                .map(|value| format!("; content hint: {value}"))
+                                .unwrap_or_default()
+                        )),
+                    };
+                }
+                ValueSource::VisualInference if content.is_some() => {
+                    cluster.label.value = Some(composed);
+                    let note = cluster.label.note.get_or_insert_with(String::new);
+                    if !note.contains("recurring") {
+                        if !note.is_empty() {
+                            note.push_str("; ");
+                        }
+                        note.push_str("combined with recurring home area");
+                    }
+                }
+                ValueSource::ReverseGeocode if is_generic_road(cluster.place.as_ref()) => {
+                    cluster.label = InferredValue {
+                        value: Some(composed),
+                        source: ValueSource::Default,
+                        confidence: if home { 0.68 } else { 0.62 },
+                        note: Some(format!(
+                            "recurring GPS area ({} clusters across {} distinct days); generic street/path category replaced by home label{}",
+                            group.len(),
+                            dates.len(),
+                            content
+                                .as_ref()
+                                .map(|value| format!("; content hint: {value}"))
+                                .unwrap_or_default()
+                        )),
+                    };
+                }
+                _ => {}
             }
-            cluster.label = InferredValue {
-                value: Some(label.clone()),
-                source: ValueSource::Default,
-                confidence: if home { 0.68 } else { 0.62 },
-                note: Some(format!(
-                    "recurring GPS area ({} clusters across {} distinct days); {} intent inferred from repeated visits",
-                    group.len(),
-                    dates.len(),
-                    if home { "home" } else { "frequent place" }
-                )),
-            };
         }
     }
+}
+
+fn is_generic_visual_label(label: &str) -> bool {
+    matches!(
+        label.to_ascii_lowercase().as_str(),
+        "scenery"
+            | "indoor"
+            | "outdoor"
+            | "urban"
+            | "city"
+            | "nature"
+            | "greenery"
+            | "water"
+            | "night"
+            | "sunset"
+            | "golden-hour"
+            | "photo walk"
+            | "photos"
+            | "video"
+            | "media"
+            | "daytime"
+            | "evening"
+            | "morning"
+    )
+}
+
+fn content_qualifier(cluster: &Cluster, language: Language) -> Option<String> {
+    let summary = cluster.visual_summary.as_ref()?;
+    summary
+        .labels
+        .iter()
+        .find(|label| label.score >= 0.30 && !is_generic_visual_label(&label.label))
+        .map(|label| qualifier(language, &label.label))
+}
+
+fn compose_region_label(base: &str, content: Option<&str>, city: Option<&str>) -> String {
+    let mut label = base.to_string();
+    if let Some(content) = content {
+        label.push_str(", ");
+        label.push_str(content);
+    }
+    if let Some(city) = city {
+        label.push_str(" - ");
+        label.push_str(city);
+    }
+    label
+}
+
+fn is_generic_road(place: Option<&Place>) -> bool {
+    let Some(place) = place else {
+        return false;
+    };
+    place.category.as_deref() == Some("highway")
+        || matches!(
+            place.feature_type.as_deref(),
+            Some("residential" | "living_street" | "service" | "unclassified" | "road" | "house")
+        )
 }
 
 fn is_weekend(t: NaiveDateTime) -> bool {
@@ -701,7 +793,7 @@ mod tests {
     fn time_bucket_activity() {
         let cfg = ClusteringConfig::default();
         let members = vec![member(dt(9, 0)), member(dt(9, 10))];
-        let inferred = infer_activity(&members, Some(dt(9, 0)), &cfg, None);
+        let inferred = infer_activity(&members, Some(dt(9, 0)), &cfg, None, Language::En);
         assert_eq!(inferred.value.as_deref(), Some("Morning photos"));
         assert_eq!(inferred.source, ValueSource::Default);
     }
@@ -718,7 +810,7 @@ mod tests {
             ..Default::default()
         };
         let members = vec![member(dt(11, 0)), member(dt(11, 10))];
-        let inferred = infer_activity(&members, Some(dt(11, 0)), &cfg, Some(&place));
+        let inferred = infer_activity(&members, Some(dt(11, 0)), &cfg, Some(&place), Language::En);
         assert_eq!(inferred.value.as_deref(), Some("Park visit - Vondelpark"));
         assert_eq!(inferred.source, ValueSource::ReverseGeocode);
         assert!(inferred.confidence > 0.75);
@@ -753,11 +845,63 @@ mod tests {
                 ..Default::default()
             })
             .collect();
-        apply_recurring_place_labels(&mut clusters);
+        apply_recurring_place_labels(&mut clusters, Language::En);
         assert_eq!(
             clusters[0].label.value.as_deref(),
             Some("At home - Hilversum")
         );
+    }
+
+    #[test]
+    fn recurring_home_combines_visual_content_and_localizes() {
+        let mut clusters: Vec<Cluster> = (0..5)
+            .map(|day| Cluster {
+                id: format!("cluster-{day}"),
+                label: InferredValue {
+                    value: Some("Ochtend foto's".into()),
+                    source: ValueSource::Default,
+                    confidence: 0.58,
+                    note: None,
+                },
+                start: Some(
+                    NaiveDate::from_ymd_opt(2026, 6, 10 + day as u32)
+                        .unwrap()
+                        .and_hms_opt(if day < 2 { 8 } else { 19 }, 0, 0)
+                        .unwrap(),
+                ),
+                centroid: Some(GeoPoint {
+                    lat: 52.229,
+                    lon: 5.168,
+                    altitude_m: None,
+                }),
+                place: Some(Place {
+                    city: Some("Hilversum".into()),
+                    ..Default::default()
+                }),
+                visual_summary: Some(crate::types::VisualSummary {
+                    labels: vec![VisualLabel {
+                        label: "Family".into(),
+                        score: 0.6,
+                    }],
+                    confidence: 0.6,
+                    backend: None,
+                }),
+                ..Default::default()
+            })
+            .collect();
+        apply_recurring_place_labels(&mut clusters, Language::Nl);
+        assert_eq!(
+            clusters[0].label.value.as_deref(),
+            Some("Thuis, familie - Hilversum")
+        );
+    }
+
+    #[test]
+    fn dutch_time_bucket_label() {
+        let cfg = ClusteringConfig::default();
+        let members = vec![member(dt(9, 0)), member(dt(9, 10))];
+        let inferred = infer_activity(&members, Some(dt(9, 0)), &cfg, None, Language::Nl);
+        assert_eq!(inferred.value.as_deref(), Some("Ochtend foto's"));
     }
 
     #[test]
@@ -769,7 +913,7 @@ mod tests {
             score: 0.8,
         }];
         m.visual_confidence = 0.6;
-        let inferred = infer_activity(&[m], Some(dt(9, 0)), &cfg, None);
+        let inferred = infer_activity(&[m], Some(dt(9, 0)), &cfg, None, Language::En);
         assert_eq!(inferred.value.as_deref(), Some("Nature walk"));
         assert_eq!(inferred.source, ValueSource::VisualInference);
     }

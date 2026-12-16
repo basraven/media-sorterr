@@ -78,6 +78,11 @@ min_cluster_size_for_confidence = 3
 # Example: 120 for CEST. Unset = no assumption.
 # default_utc_offset_minutes = 120
 
+[localization]
+# Language for generated group labels: en | nl | es | de.
+# User-authored and archive folder labels are never translated.
+language = "en"
+
 [folders]
 # Tokens: {year} {month} {day} {weekday} {activity} {device} {make} {model}
 #         {city} {country} {original_name} {filename} {ext} {cluster}

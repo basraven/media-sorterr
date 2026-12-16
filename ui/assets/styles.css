@@ -636,7 +636,8 @@ pre.raw-json { background: #070c12; border: 1px solid var(--border-soft); border
   .grid-3, .grid-4 { grid-template-columns: 1fr; }
 }
 @media (max-width: 620px) {
-  .topbar-actions .btn.primary, .topbar-actions .btn.secondary { display: none; }
+  .topbar-actions .btn.secondary { display: none; }
+  .topbar-actions .btn.primary { display: inline-flex; }
   .topbar-title h2 { font-size: .92rem; }
   .metrics { grid-template-columns: 1fr 1fr; }
   .item-row { grid-template-columns: 22px 1fr; }
@@ -2183,4 +2184,48 @@ button:focus-visible, input:focus-visible, select:focus-visible, .nav-item:focus
   .review-head .review-kicker code { overflow-wrap: anywhere; }
   .review-sub { overflow-wrap: anywhere; }
   .review-head .review-actions { gap: .4rem; }
+}
+
+.action-preview { margin-top: .75rem; }
+.action-preview-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 1rem;
+  align-items: start;
+}
+.preview-label {
+  color: var(--muted);
+  font-size: .64rem;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  margin-bottom: .3rem;
+}
+.preview-folders { display: flex; flex-wrap: wrap; gap: .28rem; margin-bottom: .55rem; }
+.preview-folder {
+  display: inline-flex; gap: .35rem; align-items: baseline;
+  padding: .2rem .42rem; border: 1px solid var(--border); border-radius: 4px;
+  background: var(--surface-3); font-size: .65rem;
+}
+.preview-examples { display: grid; gap: .22rem; }
+.preview-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: .4rem;
+  align-items: baseline;
+  font-size: .63rem;
+  color: var(--muted);
+}
+.preview-row .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cluster-details { margin-top: .28rem; }
+.cluster-details summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: .66rem;
+  user-select: none;
+}
+.cluster-details .cluster-evidence { white-space: normal; overflow: visible; text-overflow: clip; }
+@media (max-width: 760px) {
+  .action-preview-body { grid-template-columns: 1fr; }
+  .preview-row { grid-template-columns: 1fr; gap: .1rem; }
+  .preview-row .arrow { display: none; }
 }

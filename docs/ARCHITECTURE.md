@@ -110,6 +110,7 @@ See `config/example.toml` for the full annotated schema. Key sections:
 | `[paths]` | landing zone, archive root, work dir |
 | `[scan]` | extensions, recursion, hidden-file policy, settling window |
 | `[clustering]` | event gap, scene/semantic split thresholds, spatial split, extrapolation switches, default UTC offset |
+| `[localization]` | language for generated group labels (`en`, `nl`, `es`, `de`) |
 | `[folders]` | folder/filename templates, sanitization limits, collision policy |
 | `[transfer]` | global default mode, hash verification, mtime preservation |
 | `[dedupe]` | off/exact/perceptual, archive index checks |
@@ -192,7 +193,7 @@ write only `settings.toml`.
   "batch_id": "batch-20261211T132500Z-a1b2c3d4",
   "created_at": "2026-12-11T13:25:00Z",
   "updated_at": "2026-12-11T13:27:10Z",
-  "status": "draft",                 // draft|approved|executing|completed|partially_completed|failed|rolled_back
+  "status": "draft",                 // draft|approved|executing|completed|partially_completed|failed|rolled_back|declined
   "landing_zone": "/incoming",
   "archive_root": "/archive",
   "folder_template": "{year}/{month}-{activity}",
