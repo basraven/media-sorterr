@@ -2908,7 +2908,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, .nav-item:focus
 .tree-file-icon { flex: 0 0 auto; color: #8f8172; font-size: .68rem; }
 .planned-tree-panel .tree-file .node { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 @media (max-width: 760px) {
-  .planned-tree-panel .tree { max-height: 320px; }
+  .planned-tree-panel .tree { max-height: none !important; overflow: visible; }
   .runs-page-head,
   .settings-page-head {
     padding: .72rem .82rem;

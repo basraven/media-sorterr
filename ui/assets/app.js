@@ -2198,7 +2198,9 @@ function setupPlannedTreeAutoExpand() {
   const tree = document.querySelector(".planned-tree-panel .tree");
   if (!tree || tree.dataset.autoExpand === "1") return;
   tree.dataset.autoExpand = "1";
-  const base = window.innerWidth <= 760 ? 320 : 420;
+  // On phones the tree shows at full height and scrolls with the page.
+  if (window.innerWidth <= 760) return;
+  const base = 420;
   tree.style.maxHeight = `${base}px`;
   const fullHeight = Math.min(Math.max(tree.scrollHeight, base), 2000);
   if (fullHeight <= base + 2) return;
@@ -2247,26 +2249,6 @@ function setupPlannedTreeAutoExpand() {
       growStep();
     }
   }, { passive: false });
-
-  let touchY = null;
-  tree.addEventListener("touchstart", (event) => {
-    touchY = event.touches[0]?.clientY ?? null;
-  }, { passive: true });
-  tree.addEventListener("touchmove", (event) => {
-    const y = event.touches[0]?.clientY;
-    if (touchY == null || y == null) return;
-    const draggingUp = y < touchY;
-    touchY = y;
-    if (!draggingUp) return;
-    const atBottom = tree.scrollTop + tree.clientHeight >= tree.scrollHeight - 6;
-    if (atBottom && current < fullHeight - 2) {
-      event.preventDefault();
-      growStep();
-    }
-  }, { passive: false });
-  const clearTouch = () => { touchY = null; };
-  tree.addEventListener("touchend", clearTouch, { passive: true });
-  tree.addEventListener("touchcancel", clearTouch, { passive: true });
 }
 
 function relativeTarget(path) {

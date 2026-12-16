@@ -67,8 +67,9 @@ the app remains self-contained and never requests a third-party font CDN.
 ## Content previews
 
 - The run review shows a **single planned folder tree** structure with the
-  destination archive root, folders, counts, and every organized file. Tall
-  trees expand in steps when scrolled to the bottom and have an
+  destination archive root, folders, counts, and every organized file. On
+  phones it renders at full height and scrolls with the page; on wider screens
+  tall trees expand in steps when scrolled to the bottom and have an
   Expand/Collapse control.
 - The run review header shows a **contact sheet** of the first six items.
 - Each cluster header shows up to three minis plus a `+N` count.
