@@ -693,49 +693,49 @@ pre.raw-json { background: #070c12; border: 1px solid var(--border-soft); border
 
 @font-face {
   font-family: "Instrument Sans";
-  src: url("/assets/fonts/InstrumentSans-Variable.woff2") format("woff2");
+  src: url("fonts/InstrumentSans-Variable.woff2") format("woff2");
   font-weight: 400 700;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: "Instrument Sans";
-  src: url("/assets/fonts/InstrumentSans-Italic-Variable.woff2") format("woff2");
+  src: url("fonts/InstrumentSans-Italic-Variable.woff2") format("woff2");
   font-weight: 400 700;
   font-style: italic;
   font-display: swap;
 }
 @font-face {
   font-family: "Instrument Serif";
-  src: url("/assets/fonts/InstrumentSerif-Regular.woff2") format("woff2");
+  src: url("fonts/InstrumentSerif-Regular.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: "Instrument Serif";
-  src: url("/assets/fonts/InstrumentSerif-Italic.woff2") format("woff2");
+  src: url("fonts/InstrumentSerif-Italic.woff2") format("woff2");
   font-weight: 400;
   font-style: italic;
   font-display: swap;
 }
 @font-face {
   font-family: "IBM Plex Mono";
-  src: url("/assets/fonts/IBMPlexMono-Regular.woff2") format("woff2");
+  src: url("fonts/IBMPlexMono-Regular.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: "IBM Plex Mono";
-  src: url("/assets/fonts/IBMPlexMono-Medium.woff2") format("woff2");
+  src: url("fonts/IBMPlexMono-Medium.woff2") format("woff2");
   font-weight: 500;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: "IBM Plex Mono";
-  src: url("/assets/fonts/IBMPlexMono-SemiBold.woff2") format("woff2");
+  src: url("fonts/IBMPlexMono-SemiBold.woff2") format("woff2");
   font-weight: 600;
   font-style: normal;
   font-display: swap;
