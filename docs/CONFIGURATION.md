@@ -107,10 +107,43 @@ Supported types are the recognized photo/video extensions (`jpg`, `jpeg`, `png`,
 | `folders.sanitize_max_segment_len` | `120` | Maximum length of a folder or file-name segment. |
 | `folders.on_collision` | `"rename"` | `rename` adds a suffix; `skip` leaves the existing file. Overwriting is intentionally unsupported. |
 | `folders.collision_suffix` | `"-{n}"` | Suffix template for renamed collisions. |
+| `folders.auto_detect_from_archive` | `true` | When `paths.archive_root` is changed to an existing library and the templates were not edited, scan its folders and update the templates to match. |
 
 Template tokens: `{year}`, `{month}`, `{day}`, `{weekday}`, `{activity}`,
 `{device}`, `{make}`, `{model}`, `{city}`, `{country}`, `{original_name}`,
 `{filename}`, `{ext}`, `{cluster}`.
+
+### Matching an existing archive layout
+
+If your archive already contains files, media-sorterr can infer the folder and
+file-name templates from it:
+
+```bash
+media-sorterr detect-archive-structure            # preview only
+media-sorterr detect-archive-structure --apply    # save detected templates
+media-sorterr detect-archive-structure --json     # full machine-readable report
+media-sorterr detect-archive-structure --apply --json  # report + applied envelope
+```
+
+With `--apply --json`, the output is an apply envelope:
+`{ "applied": bool, "archive_structure_applied": bool, "settings": …,
+"saved_to": <path|null>, "archive_structure": { … } }`. `saved_to` is `null`
+when the current templates already match and no file was written.
+
+In the web console, open **Settings → Folders** and use **Scan archive** to
+preview the detected patterns, match coverage, confidence, examples, and
+warnings, then **Apply detected layout** to save them. Changing the archive
+folder in the UI or folder picker triggers the same scan automatically when
+`folders.auto_detect_from_archive = true`, unless the templates were also edited
+in that save.
+
+The scan is read-only and looks only at directory and file names (never file
+contents). It skips `.media-sorterr`, the quarantine folder, hidden folders when
+`archive_dedup.ignore_hidden = true`, and non-media files. Date components are
+mapped to `{year}`, `{month}`, `{day}`, `{weekday}`, `{activity}` tokens,
+preserving separators such as `-` or `_`; stable category folders and common
+date-prefixed folder names are kept as literals. Filename patterns are only
+changed when a consistent date pattern covers most files.
 
 ## Transfers
 
@@ -286,6 +319,24 @@ activity names.
   groups tuning options under an expandable **Advanced settings** area.
 - Saving validates the effective configuration and rebuilds the engine and
   notification client before swapping them in.
+- The CLI exposes the same settings offline:
+  `media-sorterr settings [--json]` prints the effective editable projection,
+  and `media-sorterr settings set --file <settings.json|-> [--json]` merges a
+  partial JSON patch (or a `settings --json` envelope) onto the current
+  settings, validates the whole configuration plus engine/notification setup,
+  runs archive-layout auto-detection when the archive root changes, and writes
+  the same override file atomically. Invalid input fails with the same
+  field-specific error as the API and leaves the file untouched.
+- **Web GUI settings are reusable from the CLI automatically.** Anything saved
+  in **Settings** (or **Runs** folder pickers) is persisted to
+  `<archive_root>/.media-sorterr/settings.toml`; the next CLI command started
+  with the same `--config`/`MEDIA_SORTER_CONFIG` (or archive root) loads that
+  override on top of the TOML/env config. There is no export or duplicate CLI
+  configuration. Only startup-only values (`server.bind`, `paths.work_dir`,
+  `auth`, `logging`) stay outside the saved file and must match in the config.
+- **CLI settings writes do not hot-reload a running `serve`.** Restart the
+  server to pick up changes written by the CLI. CLI commands themselves read the
+  saved settings from disk when they start.
 - `paths.landing_zone` and `paths.archive_root` can both be edited live from
   **Runs** folder cards or **Settings**, using the folder picker. The saved
   override lives at `<archive_root>/.media-sorterr/settings.toml`; when you
@@ -300,3 +351,7 @@ activity names.
   and run records.
 - An unreadable override is ignored with a warning at startup rather than
   preventing the service from booting.
+- The server and offline CLI share an exclusive per-work-directory mutation
+  lock (`<work_dir>/.mutation.lock`). While a server job or plan mutation is
+  active, another process is rejected with a clear error instead of racing on
+  plans/settings/run records.

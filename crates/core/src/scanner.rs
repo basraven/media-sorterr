@@ -11,7 +11,7 @@ use crate::config::Config;
 use crate::settling::{system_time_to_utc, SettleStatus, SettlingGuard};
 use crate::types::MediaKind;
 
-const IGNORED_DIR_NAMES: &[&str] = &[
+pub(crate) const IGNORED_DIR_NAMES: &[&str] = &[
     "@eaDir",
     "#recycle",
     "System Volume Information",
@@ -19,6 +19,8 @@ const IGNORED_DIR_NAMES: &[&str] = &[
     ".Trash",
     ".Trashes",
 ];
+
+pub(crate) const IGNORED_FILE_NAMES: &[&str] = &["thumbs.db", "desktop.ini"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LandingFile {
@@ -227,7 +229,10 @@ fn should_skip_file(entry: &DirEntry, config: &Config) -> bool {
     if config.scan.ignore_hidden && name.starts_with('.') {
         return true;
     }
-    if name.eq_ignore_ascii_case("thumbs.db") || name.eq_ignore_ascii_case("desktop.ini") {
+    if IGNORED_FILE_NAMES
+        .iter()
+        .any(|ignored| name.eq_ignore_ascii_case(ignored))
+    {
         return true;
     }
     if entry.file_type().is_symlink() && !config.scan.follow_symlinks {

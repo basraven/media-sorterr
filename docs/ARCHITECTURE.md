@@ -35,9 +35,13 @@ media-sorterr/
 │   ├── core/                      # media-sorterr-core — no HTTP, no UI, no I/O policy leaks
 │   │   └── src/
 │   │       ├── config.rs          # TOML/env schema, defaults, validation
+│   │       ├── settings.rs        # shared settings apply/auto-detect/validate/save
+│   │       ├── storage.rs         # shared media checks, storage status, active-run guard
+│   │       ├── lock.rs            # cross-process per-work-dir mutation lock
 │   │       ├── types.rs           # MediaMetadata, plan, cluster, run record, decisions
 │   │       ├── error.rs
 │   │       ├── pathfmt.rs         # tokens, sanitization, collision suffixes
+│   │       ├── archive_structure.rs # read-only inference of existing archive folder/file templates
 │   │       ├── settling.rs        # persisted partial-write guard
 │   │       ├── scanner.rs         # read-only landing-zone walk
 │   │       ├── cluster.rs         # time/GPS + scene-change clustering, evidence, confidence
@@ -105,7 +109,10 @@ The settings projection exposes live-editable fields, including both
 `paths.work_dir`, `auth`, and `logging` remain startup-only. Saving a changed
 `paths.archive_root` writes the settings override under both the previous and
 new archive's `.media-sorterr/settings.toml` (so a restart still loads the new
-path) and rebuilds the engine.
+path) and rebuilds the engine. The shared `core::settings` path is used by both
+`PUT /api/settings` and offline `media-sorterr settings set`, including
+automatic archive-layout detection when the archive root changes. CLI settings
+writes do not hot-reload a separate running `serve`; restart it to pick them up.
 
 Secrets are **never** placed in TOML values directly. The schema refers to env var
 names (`token_env`, `client_secret_env`, `shared_secret_env`).
@@ -451,7 +458,9 @@ Write-back (opt-in, Commit 2 only, `metadata.write_back = true`):
 | `POST` | `/api/analyze` | Commit 1 as a background job |
 | `POST` | `/api/analyze-archive` | read-only archive dedup scan (draft quarantine plan) |
 | `GET` | `/api/settings` | editable settings projection + startup-only list |
-| `PUT` | `/api/settings` | validate, persist, rebuild engine, and live-apply settings |
+| `PUT` | `/api/settings` | validate, persist, rebuild engine, and live-apply settings; changing `archive_root` to an existing library may scan its layout and update templates when `folders.auto_detect_from_archive` is enabled |
+| `POST` | `/api/archive-structure/scan` | read-only scan of the configured archive folders; returns detected `folder_template`/`filename_template`, coverage, confidence, examples, warnings |
+| `POST` | `/api/archive-structure/apply` | scan and persist the detected templates to settings; returns `{applied, archive_structure_applied, settings, saved_to, archive_structure}` with `saved_to: null` on a no-op |
 | `GET` | `/api/storage` | landing/archive folder existence and media presence (`landing_exists`, `landing_has_media`, `archive_exists`, `archive_has_media`) |
 | `GET` | `/api/directories?path=…` | folder-picker listing of `home`, `parent`, and subdirectories |
 | `GET` | `/api/whoami` | authenticated identity/groups for the admin console |
@@ -461,7 +470,7 @@ Write-back (opt-in, Commit 2 only, `metadata.write_back = true`):
 | `GET` | `/api/plans/:id` | full plan |
 | `PATCH` | `/api/plans/:id/items/:item_id` | decision/overrides |
 | `POST` | `/api/plans/:id/items/bulk` | bulk approve/deny selected items |
-| `PATCH` | `/api/plans/:id/clusters/:cluster_id` | cluster label/decision/mode |
+| `PATCH` | `/api/plans/:id/clusters/:cluster_id` | cluster label/decision/mode; omit `transfer_mode` to leave it unchanged, send `null` to clear it so the cluster inherits the plan default (CLI: `--transfer-mode inherit`) |
 | `POST` | `/api/plans/:id/approve` | approval gate (Commit 2 precondition) |
 | `POST` | `/api/plans/:id/execute` | Commit 2 as a background job |
 | `GET` | `/api/runs`, `/api/runs/:id` | transfer audit |
@@ -480,6 +489,35 @@ picker when a folder is empty.
 Every mutating endpoint is protected by the configured auth mode. Preview/browse
 canonicalize paths and reject anything outside the configured roots, including
 symlink escapes.
+
+### Offline-first CLI parity
+
+Every command except `serve` works directly against local config/work/archive
+state without a running server. The CLI reuses the same `core` modules as the
+API: `core::settings` (apply/auto-detect/validate/persist settings),
+`core::storage` (`directory_has_media`, `storage_status`, `media_missing_message`,
+`active_run_guard`), `core::planner` edit/decline/reopen/approve guards, and
+`core::archive_structure` detection. Commands are `scan`, `scan-archive`,
+`detect-archive-structure`, `settings` / `settings set`, `plans`, `show`,
+`edit-item`, `edit-items`, `edit-cluster`, `decline`, `reopen`, `approve`,
+`execute`, `rollback`, `runs`, `show-run`, `storage`, `config`, and `update`.
+Read commands expose `--json` (and existing `config`/`show` remain JSON);
+`edit-item` supports repeatable `--clear <field>` and full `--overrides-file
+<file|->` replacement, while `edit-cluster --transfer-mode inherit` clears the
+cluster override. `scan --wait` is the intentional CLI-only opt-in to settling
+waits; without it `scan` imports only already-settled files.
+
+Both server and CLI mutations acquire `core::lock::ProcessLock` at
+`<work_dir>/.mutation.lock`. The lock is advisory, exclusive, reentrant within a
+process (so the server can hold it across a background job while in-process
+settings/edits re-enter), and fails immediately across processes with a clear
+contention error. The shared on-disk settings file is the interchange format:
+settings saved by the web console under `<archive_root>/.media-sorterr/settings.toml`
+are loaded automatically by offline CLI commands (and `settings set` writes the
+same file for the GUI to load on server restart). Server-only features remain
+live job cancellation/hot-reload of in-memory state, browser
+browse/preview/thumbnail, and `/healthz`/`/whoami`; CLI settings writes require
+restarting a running `serve` to appear there.
 
 ## 9. Trade-offs: pure Rust vs optional native fallbacks
 

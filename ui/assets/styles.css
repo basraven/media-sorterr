@@ -2986,3 +2986,24 @@ button:focus-visible, input:focus-visible, select:focus-visible, .nav-item:focus
   text-transform: uppercase;
 }
 .tree-expand-btn:hover { border-color: #6b4c28; color: #fff2e5; background: #211b12; }
+
+/* Archive layout detection */
+.archive-layout {
+  margin-top: .75rem;
+  padding: .7rem .75rem;
+  border: 1px solid #2b261f;
+  border-radius: 12px;
+  background: rgba(23, 21, 18, .72);
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+}
+.archive-layout-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: .6rem;
+}
+.archive-layout-head p { margin: .18rem 0 0; }
+.archive-layout-examples { white-space: pre-line; font-family: var(--font-mono); font-size: .68rem; }
+.archive-layout-actions { align-items: center; margin-top: .15rem; }

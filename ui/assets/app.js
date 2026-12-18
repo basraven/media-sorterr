@@ -18,6 +18,9 @@ const state = {
   settingsMeta: null,
   settingsLoading: false,
   settingsError: null,
+  archiveStructure: null,
+  archiveStructureLoading: false,
+  archiveStructureError: null,
   view: "runs",
   search: "",
   filters: { status: "all", low: false, dupes: false, inferred: false },
@@ -1220,6 +1223,7 @@ async function saveFolderPath(target, path) {
   const result = await api("/api/settings", { method: "PUT", body: payload });
   state.settings = result?.settings || payload;
   state.settingsMeta = { ...(state.settingsMeta || {}), ...(fresh || {}), ...(result || {}) };
+  if (result?.archive_structure) state.archiveStructure = result.archive_structure;
   await loadConfig();
   await Promise.allSettled([
     loadStorage(),
@@ -1229,7 +1233,11 @@ async function saveFolderPath(target, path) {
     refreshHistory({ render: false }),
   ]);
   updateHeader();
-  return state.settings;
+  return {
+    settings: state.settings,
+    archiveStructure: result?.archive_structure || null,
+    archiveStructureApplied: !!result?.archive_structure_applied,
+  };
 }
 
 async function chooseFolder() {
@@ -1257,9 +1265,13 @@ async function chooseFolder() {
   const flowKind = ctx.flowKind;
   const target = ctx.target;
   try {
-    await saveFolderPath(target, chosen);
+    const saved = await saveFolderPath(target, chosen);
     closeFolderPicker({ restoreFocus: false });
-    toast(`${target === "archive" ? "Archive" : "Landing"} folder updated.`);
+    if (saved?.archiveStructureApplied && saved.archiveStructure?.folder_template) {
+      toast(`${target === "archive" ? "Archive" : "Landing"} folder updated. Detected archive layout ${saved.archiveStructure.folder_template} and updated folder patterns.`);
+    } else {
+      toast(`${target === "archive" ? "Archive" : "Landing"} folder updated.`);
+    }
     if (state.view === "runs") renderCurrentView();
     else if (state.view === "settings") renderSettings();
     if (flowKind) {
@@ -1953,7 +1965,7 @@ function renderCluster(plan, cluster, items) {
   );
   modeSelect.disabled = !draft;
   modeSelect.addEventListener("change", () => {
-    if (modeSelect.value) patchCluster(cluster.id, { transfer_mode: modeSelect.value });
+    patchCluster(cluster.id, { transfer_mode: modeSelect.value || null });
   });
 
   const labelInput = el("input", { type: "text", value: cluster.label?.value || "", placeholder: "activity label", "aria-label": "Cluster activity label", title: cluster.label?.note || "Activity label" });
@@ -2684,7 +2696,7 @@ const SETTINGS_SECTIONS = {
   paths: ["Folders", "Where new files arrive and where your sorted archive lives."],
   scan: ["Import rules", "Which files are picked up, and when they are ready to process."],
   clustering: ["Grouping", "How files are grouped into events, and when the app fills in details it could not read."],
-  folders: ["Folders & names", "How destination folders and file names are built."],
+  folders: ["Folders & names", "How destination folders and file names are built. You can also scan an existing archive and copy its layout."],
   transfer: ["Transfers", "What happens to approved files when you run a batch."],
   dedupe: ["Duplicates on import", "Skip files that already exist in your archive."],
   archive_dedup: ["Duplicates in the archive", "Find repeated files already in the archive and move the extras to quarantine. Nothing is deleted."],
@@ -2729,6 +2741,7 @@ const SETTING_LABELS = {
   "clustering.default_utc_offset_minutes": "Assume this UTC offset when missing (minutes)",
   "folders.folder_template": "Folder name pattern",
   "folders.filename_template": "File name pattern",
+  "folders.auto_detect_from_archive": "Learn folder patterns from an existing archive",
   "folders.on_collision": "If a file with that name already exists",
   "folders.collision_suffix": "Suffix used when renaming",
   "folders.sanitize_max_segment_len": "Maximum folder or file name length",
@@ -2813,6 +2826,7 @@ const SETTING_HINTS = {
   "clustering.activity_confidence_threshold": "Between 0 and 1. Higher means more guesses are flagged.",
   "clustering.min_cluster_size_for_confidence": "Labels from small groups are treated as less certain.",
   "clustering.default_utc_offset_minutes": "For example 60 for CET. Only used when a file has no timezone.",
+  "folders.auto_detect_from_archive": "When you point the archive folder at an existing library, scan its folders and update the patterns to match.",
   "folders.collision_suffix": "For example -{n} turns photo.jpg into photo-1.jpg.",
   "folders.sanitize_max_segment_len": "Longer names are shortened before writing.",
   "transfer.default_mode": "Copy keeps the original in the landing zone; move removes it after verification.",
@@ -2885,7 +2899,7 @@ const SETTINGS_FIELD_ORDER = {
   paths: ["landing_zone", "archive_root", "create_archive_root"],
   scan: ["extension_filter", "include_extensions", "exclude_extensions", "recursive", "ignore_hidden", "follow_symlinks", "settle_window_secs", "settle_max_wait_secs", "max_probe_concurrency"],
   clustering: ["event_gap_minutes", "visual_grouping", "visual_split_threshold", "visual_min_gap_seconds", "visual_bridge_threshold", "semantic_split_threshold", "semantic_bridge_threshold", "gap_hours", "spatial_split_km", "default_utc_offset_minutes", "extrapolate_time", "extrapolate_gps", "extrapolate_device", "neighbor_max_gap_minutes", "activity_confidence_threshold", "low_confidence_threshold", "min_cluster_size_for_confidence"],
-  folders: ["folder_template", "filename_template", "on_collision", "collision_suffix", "sanitize_max_segment_len"],
+  folders: ["folder_template", "filename_template", "auto_detect_from_archive", "on_collision", "collision_suffix", "sanitize_max_segment_len"],
   transfer: ["default_mode", "preserve_mtime", "require_all_items_decided", "verify_source_unchanged"],
   dedupe: ["mode", "reimport_already_archived", "check_archive", "index_archive_on_first_run", "perceptual_threshold"],
   archive_dedup: ["mode", "keeper", "perceptual_threshold", "max_perceptual_compare", "ignore_hidden", "quarantine_dir"],
@@ -2953,7 +2967,7 @@ function applySettingDependencies() {
   }
 }
 
-const BASIC_FOLDER_PATHS = ["paths.landing_zone", "paths.archive_root"];
+const BASIC_FOLDER_PATHS = ["paths.landing_zone", "paths.archive_root", "folders.auto_detect_from_archive"];
 const BASIC_EVERYDAY_PATHS = [
   "transfer.default_mode",
   "dedupe.mode",
@@ -3073,6 +3087,107 @@ function orderedSectionEntries(section, value) {
   });
 }
 
+async function scanArchiveStructure() {
+  if (state.archiveStructureLoading) return;
+  state.archiveStructureLoading = true;
+  state.archiveStructureError = null;
+  if (state.view === "settings") renderSettings();
+  try {
+    state.archiveStructure = await api("/api/archive-structure/scan", { method: "POST" });
+  } catch (err) {
+    state.archiveStructureError = err.message;
+    toast(`Archive layout scan failed: ${err.message}`, true);
+  } finally {
+    state.archiveStructureLoading = false;
+    if (state.view === "settings") renderSettings();
+  }
+}
+
+async function applyArchiveStructure() {
+  if (state.archiveStructureLoading) return;
+  state.archiveStructureLoading = true;
+  state.archiveStructureError = null;
+  if (state.view === "settings") renderSettings();
+  try {
+    const data = await api("/api/archive-structure/apply", { method: "POST" });
+    if (data?.settings) state.settings = data.settings;
+    if (data?.archive_structure) state.archiveStructure = data.archive_structure;
+    await Promise.allSettled([loadConfig(), loadStorage(), loadSettings()]);
+    toast(data?.applied
+      ? "Archive layout applied to folder patterns."
+      : "Folder patterns already match the archive layout.");
+  } catch (err) {
+    state.archiveStructureError = err.message;
+    toast(`Archive layout not applied: ${err.message}`, true);
+  } finally {
+    state.archiveStructureLoading = false;
+    if (state.view === "settings") renderSettings();
+  }
+}
+
+function renderArchiveStructureCard() {
+  const report = state.archiveStructure;
+  const card = el("div", { class: "archive-layout" },
+    el("div", { class: "archive-layout-head" },
+      el("div", null,
+        el("strong", { text: "Detect layout from existing archive" }),
+        el("p", {
+          class: "muted tiny",
+          text: "Scan the archive folder already configured above and copy its directory pattern into the templates.",
+        }),
+      ),
+      el("button", {
+        class: "btn tiny secondary",
+        type: "button",
+        disabled: state.archiveStructureLoading,
+        onclick: scanArchiveStructure,
+        text: state.archiveStructureLoading ? "Scanning…" : "Scan archive",
+      }),
+    ),
+  );
+  if (state.archiveStructureError) {
+    card.append(el("div", { class: "warning error", text: state.archiveStructureError }));
+  }
+  if (!report) return card;
+  if (!report.total_files) {
+    card.append(el("div", { class: "muted small", text: "No media files were found in the archive yet, so there is no layout to learn." }));
+  } else if (!report.folder_template) {
+    card.append(el("div", { class: "muted small", text: "No folder pattern was detected." }));
+  } else {
+    const rows = el("div", { class: "kv" },
+      kv("Folder pattern", report.folder_template),
+      kv("File name pattern", `${report.filename_template}${report.filename_detected ? " (detected)" : " (kept current)"}`),
+      kv("Matches", `${report.matched_files} of ${report.total_files} files (${Math.round(report.coverage * 100)}%)`),
+      kv("Confidence", `${Math.round((report.confidence || 0) * 100)}%`),
+    );
+    if (report.examples?.length) {
+      rows.append(el("div", { class: "kv-row" },
+        el("span", { class: "k", text: "Examples" }),
+        el("span", { class: "v archive-layout-examples", text: report.examples.slice(0, 3).join("\n") }),
+      ));
+    }
+    card.append(rows);
+    if (report.changes_needed) {
+      card.append(el("div", { class: "row gap wrap archive-layout-actions" },
+        el("button", {
+          class: "btn tiny primary",
+          type: "button",
+          disabled: state.archiveStructureLoading,
+          onclick: applyArchiveStructure,
+          text: "Apply detected layout",
+        }),
+        el("span", { class: "muted tiny", text: "Saves the detected patterns to settings." }),
+      ));
+    } else {
+      card.append(el("div", { class: "muted small", text: "Current folder templates already match this layout." }));
+    }
+  }
+  for (const warning of report.warnings || []) {
+    card.append(el("div", { class: "muted tiny", text: `Note: ${warning}` }));
+  }
+  return card;
+}
+
 function renderFoldersPanel(settings) {
   const landing = readSettingPath(settings, "paths.landing_zone")
     ?? state.config?.paths?.landing_zone
@@ -3097,6 +3212,7 @@ function renderFoldersPanel(settings) {
       settingField("paths.archive_root", archive, { browseTarget: "archive" }),
       settingField("paths.create_archive_root", createArchive),
     ),
+    renderArchiveStructureCard(),
   );
 }
 
@@ -3225,6 +3341,7 @@ async function saveSettings() {
     const data = await api("/api/settings", { method: "PUT", body: payload });
     state.settings = data.settings || payload;
     if (data.saved_to) state.settingsMeta = { ...(state.settingsMeta || {}), saved_to: data.saved_to };
+    if (data.archive_structure) state.archiveStructure = data.archive_structure;
     const nextArchive = state.settings?.paths?.archive_root ?? payload?.paths?.archive_root ?? "";
     const archiveChanged = String(previousArchive) !== String(nextArchive);
     await loadConfig();
@@ -3233,7 +3350,11 @@ async function saveSettings() {
       await Promise.allSettled([loadPlans(), loadJobs({ render: false }), refreshHistory({ render: false })]);
     }
     await loadSettings();
-    toast("Settings saved and applied to new jobs.");
+    if (data.archive_structure_applied && data.archive_structure?.folder_template) {
+      toast(`Settings saved. Detected archive layout ${data.archive_structure.folder_template} and updated folder patterns.`);
+    } else {
+      toast("Settings saved and applied to new jobs.");
+    }
   } catch (err) {
     state.settingsError = err.message;
     toast(`Settings not applied: ${err.message}`, true);

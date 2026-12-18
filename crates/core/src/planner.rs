@@ -1482,23 +1482,27 @@ impl Engine {
                 .with_context(|| format!("unknown item {item_id}"))?;
             item.cluster_id.clone()
         };
+        if let Some(mode) = transfer_mode {
+            overrides
+                .get_or_insert_with(ItemOverrides::default)
+                .transfer_mode = Some(mode);
+        }
+        if let Some(overrides) = &overrides {
+            validate_item_overrides(overrides)?;
+        }
         let now = Utc::now();
+        let default_transfer_mode = plan.default_transfer_mode;
         let item = plan.item_mut(item_id).unwrap();
         if let Some(decision) = decision {
             item.decision = decision;
             item.approved_at = decision.is_approved().then_some(now);
         }
-        if let Some(mode) = transfer_mode {
-            item.transfer_mode = mode;
-            overrides
-                .get_or_insert_with(ItemOverrides::default)
-                .transfer_mode = Some(mode);
-        }
         if let Some(overrides) = overrides {
             item.overrides = overrides;
-            if let Some(mode) = item.overrides.transfer_mode {
-                item.transfer_mode = mode;
-            }
+            item.transfer_mode = item
+                .overrides
+                .transfer_mode
+                .unwrap_or(default_transfer_mode);
         }
         let _ = cluster_id;
         self.recompute_targets(plan)?;
@@ -1519,6 +1523,19 @@ impl Engine {
         label: Option<String>,
         decision: Option<Decision>,
         transfer_mode: Option<TransferMode>,
+    ) -> Result<()> {
+        self.patch_cluster_with_mode(plan, cluster_id, label, decision, transfer_mode.map(Some))
+    }
+
+    /// Like [`Engine::patch_cluster`] but distinguishes "leave the cluster mode
+    /// unchanged" (`None`) from "inherit the plan default" (`Some(None)`).
+    pub fn patch_cluster_with_mode(
+        &self,
+        plan: &mut AnalysisPlan,
+        cluster_id: &str,
+        label: Option<String>,
+        decision: Option<Decision>,
+        transfer_mode: Option<Option<TransferMode>>,
     ) -> Result<()> {
         if plan.status != PlanStatus::Draft {
             bail!(
@@ -1545,8 +1562,8 @@ impl Engine {
             if let Some(decision) = decision {
                 cluster.decision = decision;
             }
-            if transfer_mode.is_some() {
-                cluster.transfer_mode = transfer_mode;
+            if let Some(mode) = transfer_mode {
+                cluster.transfer_mode = mode;
             }
             cluster.item_ids.clone()
         };
@@ -1577,7 +1594,7 @@ impl Engine {
         plan: &mut AnalysisPlan,
         item_ids: &[String],
         decision: Decision,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         if plan.status != PlanStatus::Draft {
             bail!(
                 "plan {} is {:?}; bulk review edits require status draft",
@@ -1585,8 +1602,16 @@ impl Engine {
                 plan.status
             );
         }
-        let now = Utc::now();
         let wanted: BTreeSet<&str> = item_ids.iter().map(String::as_str).collect();
+        let unknown: Vec<&str> = wanted
+            .iter()
+            .copied()
+            .filter(|id| plan.item(id).is_none())
+            .collect();
+        if !unknown.is_empty() {
+            bail!("unknown item(s): {}", unknown.join(", "));
+        }
+        let now = Utc::now();
         let mut changed = 0usize;
         for item in plan
             .items
@@ -1605,7 +1630,7 @@ impl Engine {
             Some(&plan.batch_id),
             serde_json::json!({"decision": decision, "requested": item_ids.len(), "changed": changed}),
         )?;
-        Ok(())
+        Ok(changed)
     }
 
     pub fn decline_plan(&self, plan: &mut AnalysisPlan, declined_by: Option<&str>) -> Result<()> {
@@ -1718,6 +1743,25 @@ impl Engine {
 
 fn absolute(path: &Path) -> Result<PathBuf> {
     std::path::absolute(path).with_context(|| format!("resolve {}", path.display()))
+}
+
+fn validate_item_overrides(overrides: &ItemOverrides) -> Result<()> {
+    if let Some(offset) = overrides.utc_offset_minutes {
+        if !(-840..=840).contains(&offset) {
+            bail!("utc_offset_minutes override must be between -840 and 840");
+        }
+    }
+    if let Some(gps) = &overrides.gps {
+        if !gps.is_valid() {
+            bail!("GPS override must have finite latitude -90..90 and longitude -180..180");
+        }
+        if let Some(altitude) = gps.altitude_m {
+            if !altitude.is_finite() {
+                bail!("altitude_m override must be finite");
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn new_batch_id() -> String {

@@ -114,6 +114,7 @@ media-sorterr --config config/test-content.toml serve
   evidence, plus event clustering and optional local CLIP/ONNX tags
   ([docs/SEMANTIC.md](docs/SEMANTIC.md)).
 - **Archive learning**: new groups match scenes already filed in named folders.
+- **Archive layout detection**: point at an existing archive to infer its folder/file templates and keep new imports consistent.
 - **Review-friendly**: generated labels in English, Dutch, Spanish, or German, a
   plain-language copy/move preview before approval, and a clear decline/reopen flow.
 - **Dedup** across batch and archive (SHA-256, optional dHash) with keeper
@@ -158,14 +159,39 @@ Secrets are referenced by environment-variable name, never stored in TOML.
 media-sorterr serve
 media-sorterr scan [--wait] [--json]
 media-sorterr scan-archive [--json]
-media-sorterr plans
+media-sorterr detect-archive-structure [--apply] [--json]
+media-sorterr settings [--json]
+media-sorterr settings set --file <settings.json|-> [--json]
+media-sorterr plans [--json]
 media-sorterr show <batch_id>
-media-sorterr approve <batch_id> [--all]
-media-sorterr execute <batch_id> [--mode copy|move] [--dry-run]
-media-sorterr rollback <batch_id>
+media-sorterr edit-item <batch_id> <item_id> ... [--json]
+media-sorterr edit-items <batch_id> <item_id>... --decision pending|approved|denied [--json]
+media-sorterr edit-cluster <batch_id> <cluster_id> [label/decision/mode] [--json]
+media-sorterr decline <batch_id> [--json]
+media-sorterr reopen <batch_id> [--json]
+media-sorterr approve <batch_id> [--all] [--json]
+media-sorterr execute <batch_id> [--mode copy|move] [--dry-run] [--json]
+media-sorterr rollback <batch_id> [--json]
+media-sorterr runs [--json]
+media-sorterr show-run <batch_id> [--json]
+media-sorterr storage [--json]
 media-sorterr config
 media-sorterr update [--check] [--force]
 ```
+
+Every command except `serve` works offline against the configured local
+state; no running server is required. The CLI shares the same settings
+validation, archive auto-detection, empty-media checks, and active-plan guards
+as the API, and uses `--json` for machine-readable output. `scan` is the one
+intentional difference: it does not wait for settling files unless `--wait` is
+passed. Mutating commands take a cross-process lock (`<work_dir>/.mutation.lock`)
+shared with `serve`; another process gets a clear contention error instead of
+corrupting plans. CLI settings writes go to
+`<archive>/.media-sorterr/settings.toml` but do **not** hot-reload a running
+`serve` — restart it to pick them up. In the other direction, settings saved from
+the web console are picked up automatically by the next CLI invocation using
+the same config/archive (no export step). Live job cancel, live server hot-swap,
+browser browse/preview/thumbnail, and `/healthz`/`/whoami` remain server/UI-only.
 
 Run `media-sorterr <command> --help` for details.
 

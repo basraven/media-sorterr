@@ -47,6 +47,49 @@ with guidance instead of prompting. Provide real folders via `--config` or
 logs at `warn` by default unless `RUST_LOG` is set; `--json` prints the full plan
 JSON rather than the compact summary.
 
+`scan` also differs from the server on settling by design: pass `scan --wait` to
+opt into waiting for files observed at startup; without it the CLI only imports
+files that are already settled and defers changed/new arrivals with a warning.
+
+## CLI command fails with a lock-contention error
+
+Mutating CLI commands and a running `serve` share an exclusive lock at
+`<work_dir>/.mutation.lock`. If another process is scanning, editing a plan,
+executing, rolling back, or applying settings, wait for it to finish and retry.
+The lock prevents concurrent processes from overwriting plans, settings, or run
+records; it is not a sign of corrupt state. Read-only commands (`plans`, `show`,
+`runs`, `show-run`, `storage`, `settings`, `config`) do not take the mutation
+lock.
+
+## CLI settings change is not visible in the running console
+
+CLI `settings set` and `detect-archive-structure --apply` write
+`<archive_root>/.media-sorterr/settings.toml`, but a running `serve` process is
+not told to hot-reload changes made by another process. Restart the server to
+pick them up. CLI commands themselves load saved settings when they start.
+
+The reverse direction needs no restart or export: settings saved in the web
+console are in that same file and are read by the next CLI command using the
+same `--config`/`MEDIA_SORTER_CONFIG` (or archive root). If the CLI seems to use
+old values, confirm it is pointed at the same config/archive and that
+`<archive_root>/.media-sorterr/settings.toml` exists and is readable.
+
+Server-only features intentionally have no offline CLI equivalent: live job
+cancel, browser browse/preview/thumbnail, and `/healthz`/`/whoami`. CLI runs
+support Ctrl-C cancellation; a running server exposes cancel in **Runs**, and
+the CLI cannot cancel a job owned by a separate server process.
+
+## Archive layout detection finds nothing
+
+`media-sorterr detect-archive-structure` (and **Scan archive** in
+**Settings → Folders**) reads only files the scan rules accept, skipping
+`.media-sorterr`, quarantine, and hidden folders. If it reports no folder
+pattern, check that `paths.archive_root` points at the library (not the landing
+zone), that files use an extension enabled by `scan.extension_filter` /
+`include_extensions`, and that files are not sitting directly in the archive
+root. Mixed layouts are reported with coverage and warnings; applying still uses
+the dominant layout.
+
 ## A new analysis is refused
 
 Only one run is active at a time. Starting an analysis or archive scan returns
@@ -98,10 +141,13 @@ Files that were restored are listed in the rollback section of the run record.
 
 ## Settings will not save
 
-The API validates the whole effective config. The error message names the field,
-for example `clustering.gap_hours must be a positive finite number`. Fix the value
-and save again. Changes apply to new runs only; running jobs keep the settings
-they started with.
+The API and `media-sorterr settings set` validate the whole effective config
+(including engine and notification setup) before writing anything. The error
+message names the field, for example `clustering.gap_hours must be a positive
+finite number`. Fix the value and save again. Invalid input returns an error
+and leaves the existing `<archive_root>/.media-sorterr/settings.toml` untouched.
+Changes apply to new runs only; running jobs keep the settings they started
+with.
 
 If settings seem to revert after restart, check that
 `<archive>/.media-sorterr/settings.toml` exists and is readable. A malformed

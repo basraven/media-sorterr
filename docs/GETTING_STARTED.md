@@ -53,11 +53,61 @@ mode = "dev"   # loopback only; see Authentication
 The work directory and `<archive_root>/.media-sorterr/` are created automatically.
 Directories do not need to be empty.
 
+If `archive_root` already contains media filed in folders you want to keep
+matching, media-sorterr can learn that layout. Pointing the archive folder at an
+existing library in **Settings** triggers a scan automatically (unless you also
+changed the templates in the same save). You can also preview the detected
+pattern with `media-sorterr detect-archive-structure`, apply it from
+**Settings → Folders → Scan archive**, or run
+`media-sorterr detect-archive-structure --apply`. The scan only reads folder and
+file names. See [Configuration](CONFIGURATION.md#matching-an-existing-archive-layout).
+
 Run a configuration check without starting the server:
 
 ```bash
 media-sorterr --config media-sorterr.toml config
 ```
+
+### Offline CLI workflow (no server)
+
+The CLI can run the whole workflow directly against local state; `serve` is not
+required. Use `--json` on any command for script-friendly output.
+
+```bash
+media-sorterr --config media-sorterr.toml detect-archive-structure --apply
+media-sorterr --config media-sorterr.toml scan --json > plan.json
+media-sorterr --config media-sorterr.toml settings --json
+media-sorterr --config media-sorterr.toml edit-item <batch> <item> --clear city --json
+media-sorterr --config media-sorterr.toml decline <batch>
+media-sorterr --config media-sorterr.toml reopen <batch>
+media-sorterr --config media-sorterr.toml approve <batch> --all
+media-sorterr --config media-sorterr.toml execute <batch> --dry-run
+media-sorterr --config media-sorterr.toml runs --json
+media-sorterr --config media-sorterr.toml storage --json
+```
+
+- Settings configured in the web GUI under **Settings** are saved to
+  `<archive_root>/.media-sorterr/settings.toml`. The CLI reads that same file
+  automatically on its next run when given the same `--config` (or pointing at
+  the same archive root), so options like folder templates, language, transfer
+  default, and extension filters set in the browser are used by `scan` and the
+  other CLI commands with no export step. Startup-only values (`server.bind`,
+  `paths.work_dir`, `auth`, `logging`) remain in the TOML/env config.
+- `settings set --file patch.json` accepts either editable-settings JSON, a
+  `settings --json` envelope, or `-` for stdin. Changes are validated and saved
+  to the same `<archive_root>/.media-sorterr/settings.toml` file, so they round-trip
+  to the web GUI after a server restart.
+- `scan --wait` opts into the same settling wait as the server; without it, the
+  CLI only imports already-settled files and defers the rest.
+- `decline`/`reopen`, item/cluster edits, `approve`, `execute`, `rollback`,
+  `runs`/`show-run`, and `storage` match the API rules and guards (including
+  the empty-media and active-plan checks).
+- Mutating commands take a cross-process lock shared with `serve`. Do not run
+  CLI writes against a server that is mid-mutation; the CLI returns a clear
+  lock-contention error instead of racing.
+- **Restart a running `serve` after CLI settings writes.** Saved settings are
+  not hot-reloaded by another process. Job cancel, live hot-swap, browser
+  browse/preview/thumbnail, and `/healthz`/`/whoami` remain server/UI-only.
 
 ## 3. Start the console
 

@@ -93,6 +93,11 @@ sanitize_max_segment_len = 120
 # rename | skip   (overwrite is intentionally not implemented)
 on_collision = "rename"
 collision_suffix = "-{n}"
+# When you point paths.archive_root at an existing library, scan its folder
+# names and update the templates above to match the layout you already use.
+# You can also scan/apply manually from Settings or:
+#   media-sorterr detect-archive-structure [--apply] [--json]
+auto_detect_from_archive = true
 
 [transfer]
 # Global default; per-plan/per-cluster/per-item can override.

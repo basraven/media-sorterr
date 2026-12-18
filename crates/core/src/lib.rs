@@ -6,6 +6,7 @@
 
 pub mod archive;
 pub mod archive_learning;
+pub mod archive_structure;
 pub mod cancel;
 pub mod cluster;
 pub mod config;
@@ -13,11 +14,14 @@ pub mod error;
 pub mod executor;
 pub mod hash;
 pub mod localization;
+pub mod lock;
 pub mod pathfmt;
 pub mod planner;
 pub mod scanner;
+pub mod settings;
 pub mod settling;
 pub mod signature;
+pub mod storage;
 pub mod store;
 pub mod traits;
 pub mod types;

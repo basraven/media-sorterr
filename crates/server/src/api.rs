@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use axum::extract::{Extension, Path as AxumPath, State};
@@ -6,6 +5,15 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Utc;
+use media_sorterr_core::archive_structure::{detect_archive_structure, ArchiveStructureReport};
+use media_sorterr_core::config::{Config, EditableSettings};
+use media_sorterr_core::lock::ProcessLock;
+use media_sorterr_core::settings::{
+    config_with_archive_structure, prepare_settings, save_editable_settings,
+};
+use media_sorterr_core::storage::{
+    active_run_guard, directory_has_media, media_missing_message, storage_status,
+};
 use media_sorterr_core::types::{
     AnalysisPlan, AnalysisProgress, Decision, ExecutionProgress, ItemOverrides, PlanKind,
     PlanStatus, TransferMode,
@@ -116,94 +124,140 @@ pub async fn get_settings(State(state): State<Arc<AppState>>) -> Json<serde_json
 
 pub async fn get_storage(State(state): State<Arc<AppState>>) -> ApiResult<Json<serde_json::Value>> {
     let config = state.config.load_full();
-    let landing = config.paths.landing_zone.clone();
-    let archive = config.paths.archive_root.clone();
-    let landing_check = landing.clone();
-    let archive_check = archive.clone();
-    let (landing_exists, landing_has_media, archive_exists, archive_has_media) =
-        tokio::task::spawn_blocking(move || {
-            let landing_exists = landing_check.is_dir();
-            let archive_exists = archive_check.is_dir();
-            (
-                landing_exists,
-                landing_exists && directory_has_media(&landing_check, &config),
-                archive_exists,
-                archive_exists && directory_has_media(&archive_check, &config),
-            )
-        })
+    let status = tokio::task::spawn_blocking(move || storage_status(&config))
         .await
         .map_err(|err| ApiError::internal(format!("storage check task: {err}")))?;
-    Ok(Json(json!({
-        "landing_zone": landing,
-        "archive_root": archive,
-        "landing_exists": landing_exists,
-        "landing_has_media": landing_has_media,
-        "archive_exists": archive_exists,
-        "archive_has_media": archive_has_media,
-    })))
+    Ok(Json(serde_json::to_value(status).map_err(|err| {
+        ApiError::internal(format!("storage json: {err}"))
+    })?))
 }
 
 pub async fn put_settings(
     State(state): State<Arc<AppState>>,
     Extension(user): Extension<AuthUser>,
-    Json(settings): Json<media_sorterr_core::config::EditableSettings>,
+    Json(settings): Json<EditableSettings>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let _guard = state.plan_lock.lock().await;
+    let _process_lock = ProcessLock::try_acquire(state.engine().state.work_root())
+        .map_err(|err| ApiError::conflict(format!("{err:#}")))?;
     let current = state.config().as_ref().clone();
-    let mut next = settings.apply_to(&current);
-    next.normalize();
-    next.ensure_landing_zone()
-        .map_err(|err| ApiError::bad_request(format!("invalid settings: {err:#}")))?;
-    if next.paths.create_archive_root {
-        next.ensure_archive_root()
+    let prepare_current = current.clone();
+    let prepared =
+        tokio::task::spawn_blocking(move || prepare_settings(&prepare_current, &settings))
+            .await
+            .map_err(|err| ApiError::internal(format!("settings validation task: {err}")))?
             .map_err(|err| ApiError::bad_request(format!("invalid settings: {err:#}")))?;
-    } else if !next.paths.archive_root.as_os_str().is_empty() && !next.paths.archive_root.is_dir() {
-        return Err(ApiError::bad_request(format!(
-            "archive folder does not exist or is not a folder: {} (create it or enable \
-             paths.create_archive_root)",
-            next.paths.archive_root.display()
-        )));
-    }
-    next.validate()
-        .map_err(|err| ApiError::bad_request(format!("invalid settings: {err:#}")))?;
+    // When archive_root moves and work_dir is derived from it, guard both the
+    // old and new work directories before persisting or swapping the engine.
+    let _next_process_lock = ProcessLock::try_acquire(&prepared.next.work_dir())
+        .map_err(|err| ApiError::conflict(format!("{err:#}")))?;
+    let settings_path = persist_settings(&state, &user, &current, prepared.next.clone())?;
+    Ok(Json(json!({
+        "settings": EditableSettings::from_config(&prepared.next),
+        "applied": true,
+        "saved_to": settings_path,
+        "archive_structure": prepared.archive_structure,
+        "archive_structure_applied": prepared.archive_structure_applied,
+    })))
+}
+
+fn persist_settings(
+    state: &Arc<AppState>,
+    user: &AuthUser,
+    current: &Config,
+    next: Config,
+) -> ApiResult<std::path::PathBuf> {
     let next_engine = media_sorterr_media::build_engine(next.clone())
         .map_err(|err| ApiError::bad_request(format!("settings could not be applied: {err:#}")))?;
     let next_ntfy = crate::ntfy::NtfyClient::new(&next.notifications.ntfy)
         .map_err(|err| ApiError::bad_request(format!("notification settings: {err:#}")))?;
-    let settings_path = next.settings_path();
-    let editable = media_sorterr_core::config::EditableSettings::from_config(&next);
-    let current_settings_path = current.settings_path();
-    if !current.paths.archive_root.as_os_str().is_empty() && current_settings_path != settings_path
-    {
-        let old_metadata = current.archive_metadata_dir();
-        std::fs::create_dir_all(&old_metadata).map_err(|err| {
-            ApiError::internal(format!("create {}: {err}", old_metadata.display()))
-        })?;
-        editable.save(&current_settings_path).map_err(|err| {
-            ApiError::internal(format!(
-                "save settings {}: {err:#}",
-                current_settings_path.display()
-            ))
-        })?;
-    }
-    let new_metadata = next.archive_metadata_dir();
-    std::fs::create_dir_all(&new_metadata)
-        .map_err(|err| ApiError::internal(format!("create {}: {err}", new_metadata.display())))?;
-    editable
-        .save(&settings_path)
+    let settings_path = save_editable_settings(current, &next)
         .map_err(|err| ApiError::internal(format!("save settings: {err:#}")))?;
     next_engine.state.append_event(
         "settings_updated",
         None,
         json!({"saved_to": settings_path, "by": user.username}),
     )?;
-    state.config.store(Arc::new(next.clone()));
+    state.config.store(Arc::new(next));
     state.engine.store(Arc::new(next_engine));
     state.ntfy.store(Arc::new(next_ntfy));
+    Ok(settings_path)
+}
+
+pub async fn scan_archive_structure(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<Json<ArchiveStructureReport>> {
+    let config = state.config.load_full();
+    if !config.paths.archive_root.is_dir() {
+        return Err(ApiError::bad_request(format!(
+            "archive folder does not exist or is not a folder: {}",
+            config.paths.archive_root.display()
+        )));
+    }
+    let root = config.paths.archive_root.clone();
+    let report =
+        tokio::task::spawn_blocking(move || detect_archive_structure(&root, config.as_ref()))
+            .await
+            .map_err(|err| ApiError::internal(format!("archive layout scan task: {err}")))?
+            .map_err(|err| ApiError::bad_request(format!("archive layout scan failed: {err:#}")))?;
+    Ok(Json(report))
+}
+
+pub async fn apply_archive_structure(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthUser>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let _guard = state.plan_lock.lock().await;
+    let _process_lock = ProcessLock::try_acquire(state.engine().state.work_root())
+        .map_err(|err| ApiError::conflict(format!("{err:#}")))?;
+    let current = state.config().as_ref().clone();
+    if !current.paths.archive_root.is_dir() {
+        return Err(ApiError::bad_request(format!(
+            "archive folder does not exist or is not a folder: {}",
+            current.paths.archive_root.display()
+        )));
+    }
+    let root = current.paths.archive_root.clone();
+    let detect_config = current.clone();
+    let mut report =
+        tokio::task::spawn_blocking(move || detect_archive_structure(&root, &detect_config))
+            .await
+            .map_err(|err| ApiError::internal(format!("archive layout scan task: {err}")))?
+            .map_err(|err| ApiError::bad_request(format!("archive layout scan failed: {err:#}")))?;
+    if !report.has_folder_pattern() {
+        let detail = report
+            .warnings
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "no folder pattern was detected".into());
+        return Err(ApiError::conflict(format!(
+            "Could not detect an archive folder layout: {detail}"
+        )));
+    }
+    let (next, changed) = config_with_archive_structure(&current, &report)
+        .map_err(|err| ApiError::bad_request(format!("invalid detected settings: {err:#}")))?;
+    if !changed {
+        report.current_folder_template = next.folders.folder_template.clone();
+        report.current_filename_template = next.folders.filename_template.clone();
+        report.changes_needed = false;
+        return Ok(Json(json!({
+            "applied": false,
+            "archive_structure_applied": false,
+            "settings": EditableSettings::from_config(&current),
+            "saved_to": serde_json::Value::Null,
+            "archive_structure": report,
+        })));
+    }
+    let saved_to = persist_settings(&state, &user, &current, next.clone())?;
+    report.current_folder_template = next.folders.folder_template.clone();
+    report.current_filename_template = next.folders.filename_template.clone();
+    report.changes_needed = false;
     Ok(Json(json!({
-        "settings": media_sorterr_core::config::EditableSettings::from_config(&next),
         "applied": true,
-        "saved_to": settings_path,
+        "archive_structure_applied": true,
+        "settings": EditableSettings::from_config(&next),
+        "saved_to": saved_to,
+        "archive_structure": report,
     })))
 }
 
@@ -242,48 +296,6 @@ pub async fn analyze_archive(State(state): State<Arc<AppState>>) -> ApiResult<Js
         .map(Json)
 }
 
-/// Recursively check whether `root` contains at least one file whose extension
-/// is accepted by the configuration. Hidden entries and symlinks are skipped.
-pub(crate) fn directory_has_media(
-    root: &Path,
-    config: &media_sorterr_core::config::Config,
-) -> bool {
-    if !root.is_dir() {
-        return false;
-    }
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') {
-                continue;
-            }
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            if file_type.is_symlink() {
-                continue;
-            }
-            if file_type.is_dir() {
-                stack.push(entry.path());
-                continue;
-            }
-            if file_type.is_file() {
-                let path = entry.path();
-                if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                    if config.accepts_extension(ext) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
 fn active_job_guard(state: &AppState) -> ApiResult<()> {
     if state.jobs.has_active() {
         return Err(ApiError::conflict(
@@ -293,65 +305,31 @@ fn active_job_guard(state: &AppState) -> ApiResult<()> {
     Ok(())
 }
 
-fn plan_status_label(status: PlanStatus) -> &'static str {
-    match status {
-        PlanStatus::Draft => "draft",
-        PlanStatus::Approved => "approved",
-        PlanStatus::Executing => "executing",
-        PlanStatus::Completed => "completed",
-        PlanStatus::PartiallyCompleted => "partially_completed",
-        PlanStatus::Failed => "failed",
-        PlanStatus::RolledBack => "rolled_back",
-        PlanStatus::Declined => "declined",
-    }
-}
-
-fn active_run_guard(state: &AppState) -> ApiResult<()> {
-    for plan in state.engine().state.list_plans()? {
-        if matches!(
-            plan.status,
-            PlanStatus::Draft | PlanStatus::Approved | PlanStatus::Executing
-        ) {
-            return Err(ApiError::conflict(format!(
-                "Run {} is still in progress ({}). Finish, decline, or roll back it before \
-                 starting another analysis.",
-                plan.batch_id,
-                plan_status_label(plan.status)
-            )));
-        }
-    }
-    Ok(())
+fn process_mutation_lock(state: &AppState) -> ApiResult<ProcessLock> {
+    ProcessLock::try_acquire(state.engine().state.work_root())
+        .map_err(|err| ApiError::conflict(format!("{err:#}")))
 }
 
 async fn start_analysis(state: Arc<AppState>, kind: PlanKind) -> ApiResult<JobRecord> {
     let _guard = state.plan_lock.lock().await;
     active_job_guard(&state)?;
-    active_run_guard(&state)?;
+    active_run_guard(&state.engine().state)
+        .map_err(|err| ApiError::conflict(format!("{err:#}")))?;
+    let process_lock = process_mutation_lock(&state)?;
     let config = state.config.load_full();
-    let (target, empty_message) = match kind {
-        PlanKind::Landing => (
-            config.paths.landing_zone.clone(),
-            format!(
-                "Landing folder is empty: {}. Choose a different landing folder before analyzing.",
-                config.paths.landing_zone.display()
-            ),
-        ),
-        PlanKind::ArchiveDedup => (
-            config.paths.archive_root.clone(),
-            format!(
-                "Archive folder is empty: {}. Choose a different archive folder before scanning.",
-                config.paths.archive_root.display()
-            ),
-        ),
+    let target = match kind {
+        PlanKind::Landing => config.paths.landing_zone.clone(),
+        PlanKind::ArchiveDedup => config.paths.archive_root.clone(),
     };
     let has_media = {
         let check_config = config.clone();
-        tokio::task::spawn_blocking(move || directory_has_media(&target, &check_config))
+        let check_target = target.clone();
+        tokio::task::spawn_blocking(move || directory_has_media(&check_target, &check_config, kind))
             .await
             .map_err(|err| ApiError::internal(format!("media detection task: {err}")))?
     };
     if !has_media {
-        return Err(ApiError::conflict(empty_message));
+        return Err(ApiError::conflict(media_missing_message(kind, &target)));
     }
     let kind_name = match kind {
         PlanKind::Landing => "analyze_landing",
@@ -362,6 +340,7 @@ async fn start_analysis(state: Arc<AppState>, kind: PlanKind) -> ApiResult<JobRe
     let cancel = state.jobs.token(&job_id).unwrap_or_default();
     let state_task = state.clone();
     tokio::spawn(async move {
+        let _process_lock = process_lock;
         state_task.jobs.running(&job_id);
         let jobs = state_task.jobs.clone();
         let id = job_id.clone();
@@ -510,6 +489,7 @@ pub async fn patch_item(
     Json(body): Json<ItemPatchBody>,
 ) -> ApiResult<Json<AnalysisPlan>> {
     let _guard = state.plan_lock.lock().await;
+    let _process_lock = process_mutation_lock(&state)?;
     let mut plan = load_plan(&state, &batch_id)?;
     if plan.status != PlanStatus::Draft {
         return Err(ApiError::conflict(format!(
@@ -543,6 +523,7 @@ pub async fn patch_items_bulk(
     Json(body): Json<BulkItemBody>,
 ) -> ApiResult<Json<AnalysisPlan>> {
     let _guard = state.plan_lock.lock().await;
+    let _process_lock = process_mutation_lock(&state)?;
     let mut plan = load_plan(&state, &batch_id)?;
     if plan.status != PlanStatus::Draft {
         return Err(ApiError::conflict(format!(
@@ -550,12 +531,22 @@ pub async fn patch_items_bulk(
             plan.status
         )));
     }
-    state
+    let _changed = state
         .engine()
         .patch_items_bulk(&mut plan, &body.item_ids, body.decision)
         .map_err(|err| ApiError::bad_request(format!("{err:#}")))?;
     let updated = load_plan(&state, &batch_id)?;
     Ok(Json(updated))
+}
+
+fn deserialize_double_option<'de, D, T>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -564,8 +555,10 @@ pub struct ClusterPatchBody {
     pub label: Option<String>,
     #[serde(default)]
     pub decision: Option<Decision>,
-    #[serde(default)]
-    pub transfer_mode: Option<TransferMode>,
+    /// Absent leaves the mode unchanged; `null` clears the override so the
+    /// cluster inherits the plan default; a value sets it.
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub transfer_mode: Option<Option<TransferMode>>,
 }
 
 pub async fn patch_cluster(
@@ -574,6 +567,7 @@ pub async fn patch_cluster(
     Json(body): Json<ClusterPatchBody>,
 ) -> ApiResult<Json<AnalysisPlan>> {
     let _guard = state.plan_lock.lock().await;
+    let _process_lock = process_mutation_lock(&state)?;
     let mut plan = load_plan(&state, &batch_id)?;
     if plan.status != PlanStatus::Draft {
         return Err(ApiError::conflict(format!(
@@ -583,7 +577,7 @@ pub async fn patch_cluster(
     }
     state
         .engine()
-        .patch_cluster(
+        .patch_cluster_with_mode(
             &mut plan,
             &cluster_id,
             body.label,
@@ -608,6 +602,7 @@ pub async fn approve_plan(
     Json(body): Json<ApproveBody>,
 ) -> ApiResult<Json<AnalysisPlan>> {
     let _guard = state.plan_lock.lock().await;
+    let _process_lock = process_mutation_lock(&state)?;
     let mut plan = load_plan(&state, &batch_id)?;
     if plan.status != PlanStatus::Draft {
         return Err(ApiError::conflict(format!(
@@ -637,6 +632,7 @@ pub async fn decline_plan(
     Extension(user): Extension<AuthUser>,
 ) -> ApiResult<Json<AnalysisPlan>> {
     let _guard = state.plan_lock.lock().await;
+    let _process_lock = process_mutation_lock(&state)?;
     let mut plan = load_plan(&state, &batch_id)?;
     if plan.status != PlanStatus::Draft {
         return Err(ApiError::conflict(format!(
@@ -658,6 +654,7 @@ pub async fn reopen_plan(
     Extension(user): Extension<AuthUser>,
 ) -> ApiResult<Json<AnalysisPlan>> {
     let _guard = state.plan_lock.lock().await;
+    let _process_lock = process_mutation_lock(&state)?;
     let mut plan = load_plan(&state, &batch_id)?;
     if plan.status != PlanStatus::Declined {
         return Err(ApiError::conflict(format!(
@@ -666,7 +663,8 @@ pub async fn reopen_plan(
         )));
     }
     active_job_guard(&state)?;
-    active_run_guard(&state)?;
+    active_run_guard(&state.engine().state)
+        .map_err(|err| ApiError::conflict(format!("{err:#}")))?;
     state
         .engine()
         .reopen_plan(&mut plan, Some(&user.username))
@@ -690,6 +688,7 @@ pub async fn execute_plan(
 ) -> ApiResult<Json<JobRecord>> {
     let _guard = state.plan_lock.lock().await;
     active_job_guard(&state)?;
+    let process_lock = process_mutation_lock(&state)?;
     let plan = load_plan(&state, &batch_id)?;
     if !plan.status.can_execute() {
         return Err(ApiError::conflict(format!(
@@ -710,6 +709,7 @@ pub async fn execute_plan(
     let mode = body.mode;
     let dry_run = body.dry_run;
     tokio::spawn(async move {
+        let _process_lock = process_lock;
         state_task.jobs.running(&job_id);
         let jobs = state_task.jobs.clone();
         let id = job_id.clone();
@@ -803,6 +803,7 @@ pub async fn rollback_batch(
 ) -> ApiResult<Json<JobRecord>> {
     let _guard = state.plan_lock.lock().await;
     active_job_guard(&state)?;
+    let process_lock = process_mutation_lock(&state)?;
     state
         .engine()
         .state
@@ -814,6 +815,7 @@ pub async fn rollback_batch(
     let state_task = Arc::clone(&state);
     let batch = batch_id.clone();
     tokio::spawn(async move {
+        let _process_lock = process_lock;
         state_task.jobs.running(&job_id);
         let jobs = state_task.jobs.clone();
         let id = job_id.clone();
@@ -871,4 +873,103 @@ fn plan_link(state: &AppState, batch_id: &str) -> Option<String> {
         .public_url
         .as_ref()
         .map(|base| format!("{}/#plan={batch_id}", base.trim_end_matches('/')))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use media_sorterr_core::localization::Language;
+    use media_sorterr_core::types::TransferMode;
+
+    #[test]
+    fn cluster_patch_body_distinguishes_unchanged_inherit_and_set() {
+        let unchanged: ClusterPatchBody = serde_json::from_str("{}").unwrap();
+        assert_eq!(unchanged.transfer_mode, None);
+
+        let inherit: ClusterPatchBody = serde_json::from_str(r#"{"transfer_mode":null}"#).unwrap();
+        assert_eq!(inherit.transfer_mode, Some(None));
+
+        let set: ClusterPatchBody = serde_json::from_str(r#"{"transfer_mode":"move"}"#).unwrap();
+        assert_eq!(set.transfer_mode, Some(Some(TransferMode::Move)));
+    }
+
+    #[tokio::test]
+    async fn put_settings_persists_gui_settings_for_cli_processes() {
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "media-sorterr-gui-settings-test-{}-{suffix}",
+            std::process::id()
+        ));
+        let landing = root.join("landing");
+        let archive = root.join("archive");
+        let work = root.join("work");
+        for dir in [&landing, &archive, &work] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let config_path = root.join("media-sorterr.toml");
+        let quoted =
+            |path: &std::path::Path| serde_json::to_string(path.to_str().unwrap()).unwrap();
+        std::fs::write(
+            &config_path,
+            format!(
+                "[paths]\nlanding_zone = {}\narchive_root = {}\nwork_dir = {}\n\
+                 create_archive_root = true\n\n[scan]\nsettle_window_secs = 0\n\
+                 settle_max_wait_secs = 0\n",
+                quoted(&landing),
+                quoted(&archive),
+                quoted(&work),
+            ),
+        )
+        .unwrap();
+
+        let config = Config::load(Some(&config_path)).unwrap();
+        let engine = media_sorterr_media::build_engine(config.clone()).unwrap();
+        let state = crate::AppState::new(config.clone(), engine).unwrap();
+        let mut editable = EditableSettings::from_config(&config);
+        editable.folders.folder_template = "{year}/gui-{activity}".into();
+        editable.folders.filename_template = "gui-{original_name}".into();
+        editable.localization.language = Language::Nl;
+        editable.transfer.default_mode = TransferMode::Move;
+
+        let Json(body) = put_settings(
+            State(Arc::clone(&state)),
+            Extension(AuthUser {
+                username: "gui-user".into(),
+                groups: vec![],
+            }),
+            Json(editable),
+        )
+        .await
+        .unwrap();
+        assert_eq!(body["applied"], true);
+        assert_eq!(
+            body["settings"]["folders"]["folder_template"],
+            "{year}/gui-{activity}"
+        );
+        assert_eq!(
+            body["settings"]["folders"]["filename_template"],
+            "gui-{original_name}"
+        );
+        assert_eq!(body["settings"]["localization"]["language"], "nl");
+        assert_eq!(body["settings"]["transfer"]["default_mode"], "move");
+
+        let settings_path = archive.join(".media-sorterr/settings.toml");
+        assert_eq!(
+            body["saved_to"].as_str().unwrap(),
+            settings_path.to_str().unwrap()
+        );
+        assert!(settings_path.is_file());
+
+        // A fresh process (like an offline CLI invocation) loads the exact
+        // settings written by the web console handler.
+        let reloaded = Config::load(Some(&config_path)).unwrap();
+        assert_eq!(reloaded.folders.folder_template, "{year}/gui-{activity}");
+        assert_eq!(reloaded.folders.filename_template, "gui-{original_name}");
+        assert_eq!(reloaded.localization.language, Language::Nl);
+        assert_eq!(reloaded.transfer.default_mode, TransferMode::Move);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

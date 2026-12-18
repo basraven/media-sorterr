@@ -21,6 +21,7 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 figment = { version = "0.10", features = ["toml", "env"] }
 flate2 = "1"
+fs2 = "0.4"
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }
 include_dir = "0.7"

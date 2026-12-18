@@ -77,6 +77,34 @@ pub fn prepare_scan_archive_config(mut config: Config) -> Result<Config> {
     Ok(config)
 }
 
+/// Prepare configuration for `detect-archive-structure`: prompt for a missing
+/// archive folder when running interactively. An existing empty archive is
+/// allowed because the scan itself reports that no media was found.
+pub fn prepare_structure_config(mut config: Config) -> Result<Config> {
+    let archive_needs_setup =
+        config.paths.archive_root.as_os_str().is_empty() || !config.paths.archive_root.is_dir();
+    if archive_needs_setup {
+        if !io::stdin().is_terminal() {
+            bail!(
+                "archive folder is missing or not a directory and stdin is not a terminal.\n\
+                 help: pass `--config <FILE>`, or configure paths.archive_root in \
+                 media-sorterr.toml"
+            );
+        }
+        eprintln!("Media folder setup (press Enter to accept the current folder)");
+        let default = config.paths.archive_root.clone();
+        config.paths.archive_root =
+            prompt_directory("Archive", &default, config.paths.create_archive_root)?;
+        config.normalize();
+    }
+    // The structure scan does not read the landing zone, but Config::validate
+    // requires it to be a directory. Create the configured one if necessary.
+    config.ensure_landing_zone()?;
+    config.ensure_archive_root()?;
+    config.validate()?;
+    Ok(config)
+}
+
 fn directory_needs_setup(path: &Path) -> bool {
     if path.as_os_str().is_empty() || !path.is_dir() {
         return true;

@@ -97,6 +97,14 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(api::get_settings).put(api::put_settings),
         )
         .route("/api/storage", get(api::get_storage))
+        .route(
+            "/api/archive-structure/scan",
+            post(api::scan_archive_structure),
+        )
+        .route(
+            "/api/archive-structure/apply",
+            post(api::apply_archive_structure),
+        )
         .route("/api/whoami", get(api::whoami))
         .route("/api/directories", get(files::directories))
         .route("/api/analyze", post(api::analyze_landing))

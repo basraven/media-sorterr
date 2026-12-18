@@ -767,6 +767,9 @@ pub struct FolderConfig {
     pub sanitize_max_segment_len: usize,
     pub on_collision: CollisionPolicy,
     pub collision_suffix: String,
+    /// When the archive folder is changed to an existing library, scan its
+    /// directory names and update the templates to match its layout.
+    pub auto_detect_from_archive: bool,
 }
 
 impl Default for FolderConfig {
@@ -777,6 +780,7 @@ impl Default for FolderConfig {
             sanitize_max_segment_len: 120,
             on_collision: CollisionPolicy::Rename,
             collision_suffix: "-{n}".into(),
+            auto_detect_from_archive: true,
         }
     }
 }
@@ -1236,6 +1240,7 @@ mod tests {
         config.paths.archive_root = PathBuf::from("/tmp/archive-settings-test");
         config.scan.settle_window_secs = 42;
         config.folders.folder_template = "{year}/{activity}".into();
+        config.folders.auto_detect_from_archive = false;
         config.transfer.default_mode = crate::types::TransferMode::Move;
         config.notifications.ntfy.enabled = true;
         config.notifications.ntfy.topic = "media".into();
@@ -1247,6 +1252,7 @@ mod tests {
         let applied = loaded.apply_to(&Config::default());
         assert_eq!(applied.scan.settle_window_secs, 42);
         assert_eq!(applied.folders.folder_template, "{year}/{activity}");
+        assert!(!applied.folders.auto_detect_from_archive);
         assert_eq!(
             applied.transfer.default_mode,
             crate::types::TransferMode::Move

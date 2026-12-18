@@ -25,6 +25,7 @@ gap_hours = 6.0
 [folders]
 folder_template = "{year}/{month}-{activity}"
 filename_template = "{original_name}"
+auto_detect_from_archive = true
 
 [transfer]
 default_mode = "copy"
