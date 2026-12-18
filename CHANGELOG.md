@@ -9,6 +9,12 @@ Release notes are maintained automatically by
 
 ## [Unreleased]
 
+## [0.2.6](https://github.com/basraven/media-sorterr/compare/v0.2.5...v0.2.6) - 2026-12-18
+
+### Other
+
+- updated the following local packages: media-sorterr-core, media-sorterr-media, media-sorterr-server
+
 ## [0.2.5](https://github.com/basraven/media-sorterr/compare/v0.2.4...v0.2.5) - 2026-12-18
 
 ### Added
