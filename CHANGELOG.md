@@ -9,6 +9,12 @@ Release notes are maintained automatically by
 
 ## [Unreleased]
 
+## [0.2.5](https://github.com/basraven/media-sorterr/compare/v0.2.4...v0.2.5) - 2026-12-18
+
+### Added
+
+- add i686 Linux release and switch installers to POSIX sh
+
 ## [0.2.4](https://github.com/basraven/media-sorterr/compare/v0.2.3...v0.2.4) - 2026-12-18
 
 ### Added
