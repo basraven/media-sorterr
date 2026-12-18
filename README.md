@@ -15,14 +15,6 @@ installer, database, or external services required.
 
 [Launch the browser demo on LinuxOnTab →](https://linuxontab.com/shell/?postboot=https%3A%2F%2Fraw.githubusercontent.com%2Fbasraven%2Fmedia-sorterr%2Fmain%2Fdemo%2Flinuxontab.sh&tn-autostart=0)
 
-No install: this boots a disposable Linux VM in your browser, downloads the
-latest release, loads a small synthetic photo library, and starts the console.
-Use the terminal for the CLI (try `media-sorterr --help` or
-`media-sorterr scan --wait`); the boot output prints a URL for the web console.
-The first boot takes a while and needs network access. LinuxOnTab is a
-third-party service, and the demo VM and its tunnel are not a secure place for
-real media. Close the tab to discard the VM.
-
 ## Run it
 
 ### Install
