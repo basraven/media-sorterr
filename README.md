@@ -18,7 +18,7 @@ installer, database, or external services required.
 Linux and macOS (installs to `~/.local/bin`, verifies `SHA256SUMS`):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/install.sh | sh
 ```
 
 Windows:

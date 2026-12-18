@@ -22,7 +22,8 @@ release-plz release workflow  →  pushes vX.Y.Z tag + GitHub release
 release artifacts workflow
    ├─ Linux x86_64 (musl)          ┐
    ├─ Linux arm64 (musl, cross)    │  archives + SHA256SUMS
-   ├─ macOS Intel                  │  attached to the release
+   ├─ Linux i686 (musl, cross)     │  attached to the release
+   ├─ macOS Intel                  │
    ├─ macOS Apple Silicon          │
    ├─ Windows x64                  ┘
    └─ GHCR image (amd64 + arm64)
@@ -132,6 +133,7 @@ matrix passes.
    ```text
    media-sorterr-<version>-x86_64-unknown-linux-musl.tar.gz
    media-sorterr-<version>-aarch64-unknown-linux-musl.tar.gz
+   media-sorterr-<version>-i686-unknown-linux-musl.tar.gz
    media-sorterr-<version>-x86_64-apple-darwin.tar.gz
    media-sorterr-<version>-aarch64-apple-darwin.tar.gz
    media-sorterr-<version>-x86_64-pc-windows-msvc.zip

@@ -1,14 +1,14 @@
-#!/usr/bin/env bash
+#!/usr/bin/env sh
 # Uninstall media-sorterr installed by install.sh.
 #
-#   curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.sh | sh
 #
 # Removes the executable from <prefix>/bin. Your config file and run
 # history are left untouched.
 #
 # Environment:
 #   PREFIX=/usr/local   prefix used during install (default: ~/.local)
-set -euo pipefail
+set -eu
 
 BIN="media-sorterr"
 prefix="${PREFIX:-$HOME/.local}"

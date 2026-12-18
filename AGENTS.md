@@ -16,7 +16,7 @@ Automation lives in `.github/workflows/`:
 | `ci.yml` | fmt, clippy, tests, UI syntax, builds on Ubuntu/macOS/Windows |
 | `release-plz-pr.yml` | opens/updates the release PR, gated on release-worthy commits |
 | `release-plz-release.yml` | tags and publishes a GitHub release when a release PR merges |
-| `release-artifacts.yml` | builds Linux x86_64/arm64 musl, macOS Intel/ARM, Windows x64, checksums, GHCR image |
+| `release-artifacts.yml` | builds Linux x86_64/arm64/i686 musl, macOS Intel/ARM, Windows x64, checksums, GHCR image |
 | `auto-merge.yml` | merges release PRs and Dependabot PRs after successful CI |
 
 ### Non-negotiable release rules
@@ -90,7 +90,7 @@ auto-merge`), and retries when the base branch moves. CI failures leave the PR o
 3. After pushing, inspect with `gh run list`, `gh pr list`, and
    `gh release view <tag> --json assets`.
 4. Release assets expected per tag:
-   `media-sorterr-<version>-{x86_64,aarch64}-unknown-linux-musl.tar.gz`,
+   `media-sorterr-<version>-{x86_64,aarch64,i686}-unknown-linux-musl.tar.gz`,
    `media-sorterr-<version>-{x86_64,aarch64}-apple-darwin.tar.gz`,
    `media-sorterr-<version>-x86_64-pc-windows-msvc.zip`, `SHA256SUMS`.
 5. If a release job fails on `POST /git/refs`, verify the Workflows permission on

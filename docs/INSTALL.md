@@ -72,22 +72,23 @@ created one). If you added it to `PATH` yourself, remove that entry.
 ## Linux and macOS
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/install.sh | sh
 ```
 
-The script detects Linux/macOS and x86_64/arm64, downloads the latest release,
-verifies `SHA256SUMS`, and installs to `~/.local/bin`.
+The script detects Linux/macOS and x86_64/arm64 (plus 32-bit x86/i686 Linux),
+downloads the latest release, verifies `SHA256SUMS`, and installs to
+`~/.local/bin`.
 
 Options:
 
 ```bash
 # Pin a version
 curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/install.sh \
-  | MEDIA_SORTER_VERSION=0.1.3 bash
+  | MEDIA_SORTER_VERSION=0.1.3 sh
 
 # Install system-wide
 curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/install.sh \
-  | PREFIX=/usr/local sudo -E bash
+  | PREFIX=/usr/local sudo -E sh
 ```
 
 Review before piping if you prefer:
@@ -95,13 +96,13 @@ Review before piping if you prefer:
 ```bash
 curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/install.sh -o install.sh
 less install.sh
-PREFIX="$HOME/.local" bash install.sh
+PREFIX="$HOME/.local" sh install.sh
 ```
 
 Uninstall:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.sh | bash
+curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.sh | sh
 ```
 
 It removes `<prefix>/bin/media-sorterr` and deletes the `bin` directory if it is
@@ -110,7 +111,7 @@ empty. Use the same `PREFIX` as during install:
 ```bash
 # System-wide install
 curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.sh \
-  | PREFIX=/usr/local sudo -E bash
+  | PREFIX=/usr/local sudo -E sh
 ```
 
 If you added `~/.local/bin` to your `PATH` yourself, remove that entry from your

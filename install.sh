@@ -1,12 +1,12 @@
-#!/usr/bin/env bash
+#!/usr/bin/env sh
 # Install media-sorterr from GitHub releases into a user-local prefix.
 #
-#   curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/install.sh | sh
 #
 # Environment:
 #   PREFIX=/usr/local        install prefix (default: ~/.local)
 #   MEDIA_SORTER_VERSION=0.1.3  pin a version (default: latest release)
-set -euo pipefail
+set -eu
 
 REPO="basraven/media-sorterr"
 BIN="media-sorterr"
@@ -25,8 +25,12 @@ esac
 case "$(uname -m)" in
   x86_64|amd64) arch="x86_64" ;;
   aarch64|arm64) arch="aarch64" ;;
+  i386|i486|i586|i686) arch="i686" ;;
   *) fail "unsupported architecture: $(uname -m). Download a release manually." ;;
 esac
+if [ "$arch" = "i686" ] && [ "$os" != "unknown-linux-musl" ]; then
+  fail "unsupported architecture: $(uname -m) on $(uname -s). Download a release manually."
+fi
 target="${arch}-${os}"
 
 version="${MEDIA_SORTER_VERSION:-}"
@@ -45,7 +49,7 @@ esac
 asset="${BIN}-${version}-${target}.tar.gz"
 base="https://github.com/${REPO}/releases/download/v${version}"
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "$tmp"' 0
 
 printf 'Downloading %s %s (%s)...\n' "$BIN" "$version" "$target"
 curl -fsSL "${base}/${asset}" -o "${tmp}/${asset}"
@@ -74,7 +78,7 @@ if [ "$(uname -s)" = "Darwin" ]; then
 fi
 
 printf '\nInstalled %s %s to %s\n' "$BIN" "$version" "${dest}/${BIN}"
-printf 'To uninstall: curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.sh | bash\n'
+printf 'To uninstall: curl -fsSL https://raw.githubusercontent.com/basraven/media-sorterr/main/uninstall.sh | sh\n'
 if ! printf ':%s:' "$PATH" | grep -q ":${dest}:"; then
   printf 'Add it to your PATH:\n\n  export PATH="%s:$PATH"\n\n' "$dest"
 fi

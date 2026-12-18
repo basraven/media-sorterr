@@ -62,7 +62,7 @@ change visibility without an explicit user request.
   commits, or releases loop forever.
 - `release-plz-release.yml` creates the tag/release after a release PR merges and
   dispatches `release-artifacts.yml` when no PAT is configured.
-- `release-artifacts.yml` builds Linux x86_64/arm64 (musl), macOS Intel/ARM, and
+- `release-artifacts.yml` builds Linux x86_64/arm64/i686 (musl), macOS Intel/ARM, and
   Windows x64 archives, `SHA256SUMS`, and the GHCR multi-arch image.
 - `auto-merge.yml` merges release PRs (merge commit) and Dependabot PRs (squash)
   after a successful CI run for the PR's current head. It serializes merges and

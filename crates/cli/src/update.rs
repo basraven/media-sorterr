@@ -144,8 +144,12 @@ fn detect_target() -> Result<String> {
         "x86_64"
     } else if cfg!(target_arch = "aarch64") {
         "aarch64"
+    } else if cfg!(all(target_arch = "x86", target_os = "linux")) {
+        "i686"
     } else {
-        bail!("unsupported CPU architecture for self-update (supported: x86_64, aarch64)");
+        bail!(
+            "unsupported CPU architecture for self-update (supported: x86_64, aarch64,              and i686 on Linux)"
+        );
     };
     Ok(format!("{arch}-{os}"))
 }
