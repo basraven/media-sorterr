@@ -1,14 +1,6 @@
 /* media-sorterr admin console — dependency-free. */
 "use strict";
 
-// The console can be served at "/" or under a path prefix (for example a
-// browser-VM port tunnel at /port/http/<code>/8787/). Resolve every app URL
-// against the page directory instead of the origin root.
-const APP_BASE_URL = new URL("./", document.baseURI);
-function appUrl(path) {
-  return new URL(String(path).replace(/^\/+/, ""), APP_BASE_URL).href;
-}
-
 const state = {
   config: null,
   health: null,
@@ -203,7 +195,7 @@ async function api(path, options = {}) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(opts.body);
   }
-  const res = await fetch(appUrl(path), opts);
+  const res = await fetch(path, opts);
   const text = await res.text();
   let data = null;
   if (text) { try { data = JSON.parse(text); } catch { data = text; } }
@@ -1922,7 +1914,7 @@ async function bulkDecision(decision) {
 function thumbnailUrl(item, _width = 320) {
   // Reuse the original preview stream and let the browser scale it in CSS:
   // no extra thumbnail asset pipeline is needed for the admin contact sheets.
-  return appUrl(`api/preview?path=${encodeURIComponent(item.source_path)}`);
+  return `/api/preview?path=${encodeURIComponent(item.source_path)}`;
 }
 
 function renderMini(item, cls, width = 160) {
@@ -3582,7 +3574,7 @@ function handleCommandKey(event) {
 /* ------------------------------------------------------------------ */
 
 function openPreview(item) {
-  const url = appUrl(`api/preview?path=${encodeURIComponent(item.source_path)}`);
+  const url = `/api/preview?path=${encodeURIComponent(item.source_path)}`;
   const content = $("preview-content");
   content.replaceChildren();
   if (isPhoto(item)) content.append(el("img", { src: url, alt: basename(item.source_path) }));
