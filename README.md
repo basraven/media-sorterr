@@ -9,11 +9,7 @@ installer, database, or external services required.
 [![license: GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 [![rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](Cargo.toml)
 
-![Operations overview](docs/assets/overview.png)
-
-## Try it in your browser
-
-[Launch the browser demo on LinuxOnTab →](https://linuxontab.com/shell/?postboot=https%3A%2F%2Fraw.githubusercontent.com%2Fbasraven%2Fmedia-sorterr%2Fmain%2Fdemo%2Flinuxontab.sh&tn-autostart=0)
+![media-sorterr workflow: analyze, review, approve, execute](docs/assets/workflow.gif)
 
 ## Run it
 
